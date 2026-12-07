@@ -871,4 +871,118 @@ object CockpitIcons {
         horizontalLineTo(14f)
         close()
     }
+
+    val Mic: ImageVector = buildIcon("Mic") {
+        moveTo(12f, 14f)
+        curveTo(13.66f, 14f, 14.99f, 12.66f, 14.99f, 11f)
+        lineTo(15f, 5f)
+        curveTo(15f, 3.34f, 13.66f, 2f, 12f, 2f)
+        reflectiveCurveTo(9f, 3.34f, 9f, 5f)
+        verticalLineTo(11f)
+        curveTo(9f, 12.66f, 10.34f, 14f, 12f, 14f)
+        close()
+        moveTo(17.3f, 11f)
+        curveTo(17.3f, 14f, 14.76f, 16.1f, 12f, 16.1f)
+        reflectiveCurveTo(6.7f, 14f, 6.7f, 11f)
+        horizontalLineTo(5f)
+        curveTo(5f, 14.41f, 7.72f, 17.23f, 11f, 17.72f)
+        verticalLineTo(21f)
+        horizontalLineTo(13f)
+        verticalLineTo(17.72f)
+        curveTo(16.28f, 17.23f, 19f, 14.41f, 19f, 11f)
+        horizontalLineTo(17.3f)
+        close()
+    }
+
+    /** Three vertical bars (`|||`) representing Recents / App Switcher / Menu. */
+    val RecentsBars: ImageVector = buildIcon("RecentsBars") {
+        moveTo(5.5f, 5f)
+        horizontalLineTo(7.7f)
+        verticalLineTo(19f)
+        horizontalLineTo(5.5f)
+        close()
+        moveTo(10.9f, 5f)
+        horizontalLineTo(13.1f)
+        verticalLineTo(19f)
+        horizontalLineTo(10.9f)
+        close()
+        moveTo(16.3f, 5f)
+        horizontalLineTo(18.5f)
+        verticalLineTo(19f)
+        horizontalLineTo(16.3f)
+        close()
+    }
+
+    /** Rounded square outline (`▢`) representing Home. */
+    val NavSquare: ImageVector = ImageVector.Builder(
+        name = "NavSquare",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).path(
+        fill = SolidColor(Color.White),
+        fillAlpha = 1f,
+        stroke = null,
+        strokeAlpha = 1f,
+        strokeLineWidth = 1f,
+        strokeLineCap = StrokeCap.Butt,
+        strokeLineJoin = StrokeJoin.Bevel,
+        strokeLineMiter = 1f,
+        pathFillType = PathFillType.EvenOdd
+    ) {
+        // Outer rounded square (5..19)
+        moveTo(8f, 5f)
+        horizontalLineTo(16f)
+        curveTo(17.66f, 5f, 19f, 6.34f, 19f, 8f)
+        verticalLineTo(16f)
+        curveTo(19f, 17.66f, 17.66f, 19f, 16f, 19f)
+        horizontalLineTo(8f)
+        curveTo(6.34f, 19f, 5f, 17.66f, 5f, 16f)
+        verticalLineTo(8f)
+        curveTo(5f, 6.34f, 6.34f, 5f, 8f, 5f)
+        close()
+        // Inner cutout (7.1..16.9)
+        moveTo(8.3f, 7.1f)
+        curveTo(7.64f, 7.1f, 7.1f, 7.64f, 7.1f, 8.3f)
+        verticalLineTo(15.7f)
+        curveTo(7.1f, 16.36f, 7.64f, 16.9f, 8.3f, 16.9f)
+        horizontalLineTo(15.7f)
+        curveTo(16.36f, 16.9f, 16.9f, 16.36f, 16.9f, 15.7f)
+        verticalLineTo(8.3f)
+        curveTo(16.9f, 7.64f, 16.36f, 7.1f, 15.7f, 7.1f)
+        close()
+    }.build()
+
+    /** Downward chevron arrow (`⌄`) representing Back / Collapse. */
+    val NavCollapseDown: ImageVector = buildIcon("NavCollapseDown") {
+        moveTo(7.41f, 8.59f)
+        lineTo(12f, 13.17f)
+        lineTo(16.59f, 8.59f)
+        lineTo(18f, 10f)
+        lineTo(12f, 16f)
+        lineTo(6f, 10f)
+        close()
+    }
+
+    val PushPin: ImageVector = buildIcon("PushPin") {
+        moveTo(16f, 12f)
+        verticalLineTo(4f)
+        horizontalLineTo(17f)
+        verticalLineTo(2f)
+        horizontalLineTo(7f)
+        verticalLineTo(4f)
+        horizontalLineTo(8f)
+        verticalLineTo(12f)
+        lineTo(6f, 14f)
+        verticalLineTo(16f)
+        horizontalLineTo(11.2f)
+        verticalLineTo(22f)
+        horizontalLineTo(12.8f)
+        verticalLineTo(16f)
+        horizontalLineTo(18f)
+        verticalLineTo(14f)
+        lineTo(16f, 12f)
+        close()
+    }
 }

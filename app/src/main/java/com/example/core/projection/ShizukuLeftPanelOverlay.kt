@@ -82,6 +82,8 @@ class ShizukuLeftPanelOverlay(
     private var composeView: ComposeView? = null
     private var lifecycleOwner: OverlayLifecycleOwner? = null
     private var attachedDisplayId: Int = Display.DEFAULT_DISPLAY
+    private var attachedWidthPx: Int = 0
+    private var attachedHeightPx: Int = 0
 
     val isShowing: Boolean
         get() = composeView != null
@@ -94,7 +96,11 @@ class ShizukuLeftPanelOverlay(
         panelWidthPx: Int = VW_LEFT_PANEL_WIDTH_PX,
         displayHeightPx: Int = CockpitProjectionManager.DEFAULT_HEIGHT
     ): Boolean {
-        if (composeView != null && attachedDisplayId == display.displayId) {
+        if (composeView != null &&
+            attachedDisplayId == display.displayId &&
+            attachedWidthPx == panelWidthPx &&
+            attachedHeightPx == displayHeightPx
+        ) {
             return true
         }
         dismiss()
@@ -181,6 +187,8 @@ class ShizukuLeftPanelOverlay(
             composeView = view
             lifecycleOwner = owner
             attachedDisplayId = targetDisplayId
+            attachedWidthPx = panelWidthPx
+            attachedHeightPx = displayHeightPx
             Log.i(TAG, "ShizukuLeftPanelOverlay shown (${panelWidthPx}x$displayHeightPx) on VD #$targetDisplayId")
             true
         }.onFailure { e ->
@@ -197,6 +205,8 @@ class ShizukuLeftPanelOverlay(
         windowManager = null
         lifecycleOwner = null
         attachedDisplayId = Display.DEFAULT_DISPLAY
+        attachedWidthPx = 0
+        attachedHeightPx = 0
         if (view != null && wm != null) {
             runCatching { wm.removeViewImmediate(view) }
         }

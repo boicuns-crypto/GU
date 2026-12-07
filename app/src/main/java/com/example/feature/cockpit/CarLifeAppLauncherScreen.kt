@@ -16,6 +16,9 @@ import android.os.Looper
 import android.util.Log
 import android.view.Display
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -266,6 +269,26 @@ object CarLifeLauncherRepository {
     @Volatile
     var onShizukuAppLaunchedOnVirtualDisplay: ((Int) -> Unit)? = null
 
+    @Volatile
+    var lastLaunchedShizukuPackage: String? = null
+        private set
+
+    @Volatile
+    var virtualDisplayDimensionsProvider: (() -> Pair<Int, Int>)? = null
+
+    private fun computeShizukuContentBounds(): com.example.core.projection.LayoutRectPx {
+        val (dispW, dispH) = virtualDisplayDimensionsProvider?.invoke()
+            ?: (com.example.core.projection.CarLifeViewportCalculator.BASE_WIDTH_PX to
+                com.example.core.projection.CarLifeViewportCalculator.BASE_HEIGHT_PX)
+        val pinned = com.example.core.projection.CarLifeUiLayoutPreferences.config.value.pinAppsWindowInCarLife
+        return com.example.core.projection.CarLifeViewportCalculator.computeWorkspaceGeometry(
+            totalWidthPx = dispW,
+            totalHeightPx = dispH,
+            pinAppsWindowInCarLife = pinned,
+            isCarLifeContentActive = true
+        ).carLifeContainerRect
+    }
+
     fun setAppLaunchMode(mode: AppLaunchMode) {
         _appLaunchMode.value = mode
         _lastLaunchStatus.value = "Режим запуска: ${mode.title}"
@@ -294,12 +317,18 @@ object CarLifeLauncherRepository {
                 runCatching { pm.getPackageInfo(pkg, 0); true }.getOrDefault(false)
 
             if (isInstalled) {
+                val bounds = computeShizukuContentBounds()
                 val launched = CarLifeShizukuManager.launchAppOnDisplay(
                     packageName = pkg,
                     activityName = resolvedActivity.orEmpty(),
-                    displayId = targetDisplayId
+                    displayId = targetDisplayId,
+                    boundsLeft = bounds.left,
+                    boundsTop = bounds.top,
+                    boundsRight = bounds.right,
+                    boundsBottom = bounds.bottom
                 )
                 if (launched) {
+                    lastLaunchedShizukuPackage = pkg
                     val label = fromCache?.label ?: when (pkg) {
                         "ru.yandex.yandexnavi" -> "Яндекс Навигатор"
                         "ru.dublgis.dgismobile" -> "2ГИС"
@@ -502,12 +531,18 @@ object CarLifeLauncherRepository {
                 showLaunchToast(context, msg)
                 return false
             }
+            val bounds = computeShizukuContentBounds()
             val launched = CarLifeShizukuManager.launchAppOnDisplay(
                 packageName = app.packageName,
                 activityName = app.activityName,
-                displayId = targetDisplayId
+                displayId = targetDisplayId,
+                boundsLeft = bounds.left,
+                boundsTop = bounds.top,
+                boundsRight = bounds.right,
+                boundsBottom = bounds.bottom
             )
             if (launched) {
+                lastLaunchedShizukuPackage = app.packageName
                 _lastLaunchStatus.value =
                     "Shizuku: ${app.label} (${app.packageName}) -> VirtualDisplay #$targetDisplayId"
                 onShizukuAppLaunchedOnVirtualDisplay?.invoke(targetDisplayId)
@@ -681,6 +716,9 @@ fun CarLifeAppLauncherScreen(
     }
 
     val isEmbeddedMapVisible = activeRightPane == CockpitRightPane.EMBEDDED_MAP
+    val layoutConfig by com.example.core.projection.CarLifeUiLayoutPreferences.config.collectAsState()
+    val pinAppsWindow = layoutConfig.pinAppsWindowInCarLife
+    val showAppsSidebar = pinAppsWindow || !isEmbeddedMapVisible
 
     val handleHomeAction = {
         CockpitUiStateController.showGrid()
@@ -724,38 +762,50 @@ fun CarLifeAppLauncherScreen(
         ) {
             val isWideScreen = maxWidth >= 560.dp
             val leftPanelWidthPx = computeVwLeftPanelWidthPx(maxWidth.value.toInt())
+            val animatedLeftWidth by animateDpAsState(
+                targetValue = if (showAppsSidebar) leftPanelWidthPx.dp else 0.dp,
+                animationSpec = tween(durationMillis = 200),
+                label = "cockpit_left_panel_width"
+            )
 
             if (isWideScreen) {
                 Row(
                     modifier = Modifier.fillMaxSize(),
                     verticalAlignment = Alignment.Top
                 ) {
-                    // Permanent VW Left Panel (250 px at 1280×720, 220 px at 1024×800/600, 190 px at 800×480)
-                    VwCockpitLeftPanel(
-                        virtualDisplayId = virtualDisplayId,
-                        mediaState = mediaState,
-                        isMapActive = isEmbeddedMapVisible,
-                        onHomeClick = handleHomeAction,
-                        onBackClick = handleBackAction,
-                        onMapClick = handleMapAction,
-                        onPlayPause = onPlayPause,
-                        onNextTrack = onNextTrack,
-                        onPreviousTrack = onPreviousTrack,
-                        onRequestNotificationAccess = onRequestNotificationAccess,
-                        isFloatingOverlay = false,
-                        panelWidthDp = leftPanelWidthPx,
-                        modifier = Modifier
-                            .padding(start = 4.dp, top = 4.dp, bottom = 8.dp)
-                            .width(leftPanelWidthPx.dp)
-                            .fillMaxHeight()
-                    )
+                    // Left Panel (250 px at 1280×720) — pinned when pinAppsWindow=true, hides cleanly on active CarLife content when OFF
+                    if (animatedLeftWidth > 1.dp) {
+                        VwCockpitLeftPanel(
+                            virtualDisplayId = virtualDisplayId,
+                            mediaState = mediaState,
+                            isMapActive = isEmbeddedMapVisible,
+                            onHomeClick = handleHomeAction,
+                            onBackClick = handleBackAction,
+                            onMapClick = handleMapAction,
+                            onPlayPause = onPlayPause,
+                            onNextTrack = onNextTrack,
+                            onPreviousTrack = onPreviousTrack,
+                            onRequestNotificationAccess = onRequestNotificationAccess,
+                            isFloatingOverlay = false,
+                            panelWidthDp = leftPanelWidthPx,
+                            modifier = Modifier
+                                .padding(start = 4.dp, top = 4.dp, bottom = 6.dp)
+                                .width(animatedLeftWidth)
+                                .fillMaxHeight()
+                        )
+                    }
 
-                    // Right Area (x = 250..1280): Persistent WebView + 4×3 App Grid
+                    // Adaptive Right Area: fits smoothly into remaining workspace without cropping
                     Box(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
-                            .padding(start = 6.dp, top = 4.dp, end = 4.dp, bottom = 8.dp)
+                            .padding(
+                                start = if (animatedLeftWidth > 1.dp) 6.dp else 4.dp,
+                                top = 4.dp,
+                                end = 4.dp,
+                                bottom = 6.dp
+                            )
                     ) {
                         if (hasEverOpenedEmbeddedMap || isEmbeddedMapVisible) {
                             EmbeddedYandexMapsPane(
@@ -800,21 +850,23 @@ fun CarLifeAppLauncherScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(start = 10.dp, top = 4.dp, end = 10.dp, bottom = 8.dp),
+                        .padding(start = 10.dp, top = 4.dp, end = 10.dp, bottom = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    CompactTopDockBar(
-                        virtualDisplayId = virtualDisplayId,
-                        mediaState = mediaState,
-                        isMapActive = isEmbeddedMapVisible,
-                        onHomeClick = handleHomeAction,
-                        onBackClick = handleBackAction,
-                        onMapClick = handleMapAction,
-                        onPlayPause = onPlayPause,
-                        onNextTrack = onNextTrack,
-                        onPreviousTrack = onPreviousTrack,
-                        onRequestNotificationAccess = onRequestNotificationAccess
-                    )
+                    AnimatedVisibility(visible = showAppsSidebar) {
+                        CompactTopDockBar(
+                            virtualDisplayId = virtualDisplayId,
+                            mediaState = mediaState,
+                            isMapActive = isEmbeddedMapVisible,
+                            onHomeClick = handleHomeAction,
+                            onBackClick = handleBackAction,
+                            onMapClick = handleMapAction,
+                            onPlayPause = onPlayPause,
+                            onNextTrack = onNextTrack,
+                            onPreviousTrack = onPreviousTrack,
+                            onRequestNotificationAccess = onRequestNotificationAccess
+                        )
+                    }
 
                     Box(
                         modifier = Modifier
@@ -1062,7 +1114,7 @@ private fun InstalledAppsGridPanel(
                             onClick = { onSelectFilter(LauncherFilterPreferences.FILTER_AUTO) }
                         )
                         FilterTabChip(
-                            label = "Все ($totalAppCount)",
+                            label = "Все (${com.example.ui.theme.formatThousands(totalAppCount)})",
                             selected = selectedFilter == LauncherFilterPreferences.FILTER_ALL,
                             testTag = "filter_all_apps_chip",
                             onClick = { onSelectFilter(LauncherFilterPreferences.FILTER_ALL) }

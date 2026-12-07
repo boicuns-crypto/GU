@@ -134,6 +134,8 @@ import com.example.core.config.RequirementRelevance
 import com.example.core.input.CarLifeAccessibilityService
 import com.example.core.input.TouchSettingsPreferences
 import com.example.core.projection.AppMode
+import com.example.core.projection.CarLifeUiLayoutPreferences
+import com.example.core.projection.CarLifeViewportCalculator
 import com.example.core.projection.MediaProjectionTokenStore
 import com.example.core.projection.MirrorVideoScaleMode
 import com.example.core.projection.ScreenKeepAliveManager
@@ -148,9 +150,12 @@ import com.example.core.usb.PacketLogEntry
 import com.example.core.usb.UsbTransportState
 import com.example.feature.cockpit.CarLifeAppLauncherScreen
 import com.example.feature.cockpit.CarLifeLauncherRepository
+import com.example.feature.cockpit.CockpitUiStateController
 import com.example.feature.cockpit.MediaPlayerController
 import com.example.feature.cockpit.MediaState
 import com.example.protocol.carlife.CarLifeChannel
+import com.example.ui.components.CarLifeSystemControlBar
+import com.example.ui.components.launchSystemVoiceAssistant
 import com.example.ui.guide.SetupGuideScreen
 import com.example.ui.settings.ScreenKeepAliveSettingsCard
 import com.example.ui.settings.TouchSensitivitySettingsCard
@@ -159,6 +164,9 @@ import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.MyApplicationTheme
 import com.example.ui.theme.ThemeMode
 import com.example.ui.theme.ThemePreferences
+import com.example.ui.theme.formatDimensionsWithThousands
+import com.example.ui.theme.formatNumberWithMutedZeros
+import com.example.ui.theme.formatThousands
 import com.example.ui.theme.resolveIsDarkTheme
 import com.example.ui.theme.tabular
 import com.example.ui.theme.vwColors
@@ -192,7 +200,9 @@ class MainActivity : ComponentActivity() {
         ThemePreferences.init(this)
         TouchSettingsPreferences.init(this)
         ScreenKeepAlivePreferences.init(this)
+        CarLifeUiLayoutPreferences.init(this)
         BridgeTelemetryBus.restoreSavedAppMode(this)
+        applyNoNotchCutoutMode()
         registerUsbDetachReceiver()
 
         recordAudioPermissionLauncher = registerForActivityResult(
@@ -388,6 +398,18 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun applyNoNotchCutoutMode() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            runCatching {
+                val attrs = window.attributes
+                if (attrs.layoutInDisplayCutoutMode != WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_NEVER) {
+                    attrs.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_NEVER
+                    window.attributes = attrs
+                }
+            }
+        }
+    }
+
     private fun applyDisplayCutoutOnUsbState(
         hideSystemBars: Boolean,
         enableFullCutout: Boolean = hideSystemBars
@@ -408,6 +430,8 @@ class MainActivity : ComponentActivity() {
                         attrs.layoutInDisplayCutoutMode = targetMode
                         window.attributes = attrs
                     }
+                } else {
+                    applyNoNotchCutoutMode()
                 }
                 WindowCompat.setDecorFitsSystemWindows(window, false)
                 WindowInsetsControllerCompat(window, window.decorView).apply {
@@ -417,22 +441,18 @@ class MainActivity : ComponentActivity() {
                 }
                 isCutoutFillApplied = true
             }
-        } else if (isCutoutFillApplied) {
-            restoreDefaultWindowCutoutAndBars()
+        } else {
+            if (isCutoutFillApplied) {
+                restoreDefaultWindowCutoutAndBars()
+            } else {
+                applyNoNotchCutoutMode()
+            }
         }
     }
 
     private fun restoreDefaultWindowCutoutAndBars() {
         runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                val attrs = window.attributes
-                val restoreMode =
-                    originalCutoutMode ?: WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
-                if (attrs.layoutInDisplayCutoutMode != restoreMode) {
-                    attrs.layoutInDisplayCutoutMode = restoreMode
-                    window.attributes = attrs
-                }
-            }
+            applyNoNotchCutoutMode()
             WindowCompat.setDecorFitsSystemWindows(window, false)
             WindowInsetsControllerCompat(window, window.decorView)
                 .show(WindowInsetsCompat.Type.systemBars())
@@ -872,123 +892,128 @@ fun CarLifeBridgeApp(
     val vw = MaterialTheme.vwColors
 
     val showPhoneTopBar = isMirrorOnly || effectiveSelectedTab != 0
+    val defaultTab = if (isMirrorOnly) 1 else 0
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         containerColor = colorScheme.background,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
-            if (showPhoneTopBar) {
-                VwPhoneTopBar(
-                    isUsbConnected = runtimeState.transportState is UsbTransportState.Connected,
-                    isMirrorOnly = isMirrorOnly,
-                    isLandscape = isLandscape
-                )
-            }
-        },
-        bottomBar = {
-            if (!isLandscape) {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    color = vw.topBarContainer,
-                    shadowElevation = 0.dp
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .windowInsetsPadding(
-                                WindowInsets.safeDrawing.only(
-                                    WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom
-                                )
-                            )
-                    ) {
-                        HorizontalDivider(
-                            thickness = 1.dp,
-                            color = vw.topBarDivider
+            if (showPhoneTopBar || !isLandscape) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    if (showPhoneTopBar) {
+                        VwPhoneTopBar(
+                            isUsbConnected = runtimeState.transportState is UsbTransportState.Connected,
+                            isMirrorOnly = isMirrorOnly,
+                            isLandscape = isLandscape
                         )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(64.dp)
-                                .padding(horizontal = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                    }
+                    if (!isLandscape) {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            color = vw.topBarContainer,
+                            shadowElevation = 0.dp
                         ) {
-                            if (!isMirrorOnly) {
-                                VwBottomNavItem(
-                                    label = "Лаунчер",
-                                    icon = CockpitIcons.AppsGrid,
-                                    selected = effectiveSelectedTab == 0,
-                                    testTag = "nav_app_launcher",
-                                    onClick = { selectedTab = 0 },
-                                    modifier = Modifier.weight(1f)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .then(if (!showPhoneTopBar) Modifier.statusBarsPadding() else Modifier)
+                                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(50.dp)
+                                        .padding(horizontal = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (!isMirrorOnly) {
+                                        VwBottomNavItem(
+                                            label = "Лаунчер",
+                                            icon = CockpitIcons.AppsGrid,
+                                            selected = effectiveSelectedTab == 0,
+                                            testTag = "nav_app_launcher",
+                                            onClick = { selectedTab = 0 },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                    VwBottomNavItem(
+                                        label = "Подключение",
+                                        icon = Icons.Default.CheckCircle,
+                                        selected = effectiveSelectedTab == 1,
+                                        testTag = "nav_setup_checklist",
+                                        onClick = { selectedTab = 1 },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    VwBottomNavItem(
+                                        label = "Настройки",
+                                        icon = Icons.Default.Settings,
+                                        selected = effectiveSelectedTab == 2,
+                                        testTag = "nav_settings",
+                                        onClick = { selectedTab = 2 },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                HorizontalDivider(
+                                    thickness = 1.dp,
+                                    color = vw.topBarDivider
                                 )
                             }
-                            VwBottomNavItem(
-                                label = "Подключение",
-                                icon = Icons.Default.CheckCircle,
-                                selected = effectiveSelectedTab == 1,
-                                testTag = "nav_setup_checklist",
-                                onClick = { selectedTab = 1 },
-                                modifier = Modifier.weight(1f)
-                            )
-                            VwBottomNavItem(
-                                label = "Настройки",
-                                icon = Icons.Default.Settings,
-                                selected = effectiveSelectedTab == 2,
-                                testTag = "nav_settings",
-                                onClick = { selectedTab = 2 },
-                                modifier = Modifier.weight(1f)
-                            )
                         }
                     }
                 }
             }
+        },
+        bottomBar = {
+            // Fixed non-overlapping 4-button navigation bar pinned across ALL modes and orientations
+            CarLifeSystemControlBar(
+                onMicClick = {
+                    val launched = launchSystemVoiceAssistant(context)
+                    if (!launched) {
+                        BridgeTelemetryBus.updateState {
+                            it.copy(lastProtocolEvent = "Голосовой ассистент не найден на устройстве")
+                        }
+                    }
+                },
+                onRecentsClick = {
+                    val a11y = CarLifeAccessibilityService.instance
+                    if (a11y != null && a11y.performRecentsAction()) {
+                        BridgeTelemetryBus.updateState {
+                            it.copy(lastProtocolEvent = "Системная панель: Недавние / Меню")
+                        }
+                    } else if (!isMirrorOnly) {
+                        selectedTab = 0
+                        CockpitUiStateController.showGrid()
+                    }
+                },
+                onHomeClick = {
+                    CockpitUiStateController.showGrid()
+                    selectedTab = defaultTab
+                },
+                onBackClick = {
+                    when {
+                        effectiveSelectedTab == 0 && CockpitUiStateController.handleCockpitBack() -> Unit
+                        effectiveSelectedTab != defaultTab -> selectedTab = defaultTab
+                        CarLifeAccessibilityService.instance?.performBackAction() == true -> Unit
+                        else -> (context as? ComponentActivity)?.onBackPressedDispatcher?.onBackPressed()
+                    }
+                },
+                barHeight = 52.dp,
+                respectSystemBottomInsets = true
+            )
         }
     ) { innerPadding ->
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .then(if (!showPhoneTopBar) Modifier.statusBarsPadding() else Modifier)
+                .then(if (!showPhoneTopBar && isLandscape) Modifier.statusBarsPadding() else Modifier)
         ) {
-            val isUsbOrStreamingActive =
-                runtimeState.transportState is UsbTransportState.Connected ||
-                    runtimeState.isVideoChannelReadyForStreaming ||
-                    runtimeState.projectionStats.isRunning
-            val applyCenterCropSafeBounds = isLandscape &&
-                runtimeState.appMode == AppMode.MIRRORING &&
-                keepAliveConfig.videoScaleMode == MirrorVideoScaleMode.CENTER_CROP_FULLSCREEN &&
-                isUsbOrStreamingActive
-            val targetAspect = runtimeState.configuredWidth.coerceAtLeast(1).toFloat() /
-                runtimeState.configuredHeight.coerceAtLeast(1).toFloat()
-            val sideCropPaddingDp = if (applyCenterCropSafeBounds && maxHeight > 0.dp) {
-                val targetVisibleWidth = maxHeight * targetAspect
-                if (maxWidth > targetVisibleWidth) {
-                    ((maxWidth - targetVisibleWidth) / 2f).coerceAtLeast(0.dp)
-                } else {
-                    0.dp
-                }
-            } else {
-                0.dp
-            }
-
             Row(
                 modifier = Modifier
                     .fillMaxSize()
-                    .then(
-                        if (sideCropPaddingDp > 0.dp) {
-                            Modifier.padding(horizontal = sideCropPaddingDp)
-                        } else {
-                            Modifier.windowInsetsPadding(
-                                WindowInsets.safeDrawing.only(
-                                    if (isLandscape) {
-                                        WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom
-                                    } else {
-                                        WindowInsetsSides.Horizontal
-                                    }
-                                )
-                            )
-                        }
+                    .windowInsetsPadding(
+                        WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)
                     ),
                 verticalAlignment = Alignment.Top
             ) {
@@ -2787,6 +2812,70 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
                         }
                     }
 
+                    // Тумблер «Фиксировать окно приложений в CarLife»
+                    val uiLayoutConfig by CarLifeUiLayoutPreferences.config.collectAsStateWithLifecycle()
+                    val baseGeometry = remember(
+                        state.configuredWidth,
+                        state.configuredHeight,
+                        uiLayoutConfig.pinAppsWindowInCarLife
+                    ) {
+                        CarLifeViewportCalculator.computeWorkspaceGeometry(
+                            totalWidthPx = state.configuredWidth.coerceAtLeast(1280),
+                            totalHeightPx = state.configuredHeight.coerceAtLeast(720),
+                            pinAppsWindowInCarLife = uiLayoutConfig.pinAppsWindowInCarLife,
+                            isCarLifeContentActive = true
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(colorScheme.background)
+                            .border(1.dp, colorScheme.outline, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "Фиксировать окно приложений в CarLife",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colorScheme.onSurface
+                            )
+                            Text(
+                                text = formatNumberWithMutedZeros(
+                                    text = if (uiLayoutConfig.pinAppsWindowInCarLife) {
+                                        "Вкл — панель приложений закреплена слева, окно CarLife автоматически подгоняется в свободную область (${formatDimensionsWithThousands(baseGeometry.carLifeContainerRect.width, baseGeometry.carLifeContainerRect.height)}) без обрезания"
+                                    } else {
+                                        "Выкл — панель приложений скрывается при открытии CarLife-контента, рабочая область расширяется до фиксированной панели управления (${formatDimensionsWithThousands(baseGeometry.carLifeContainerRect.width, baseGeometry.carLifeContainerRect.height)})"
+                                    },
+                                    normalColor = colorScheme.onSurfaceVariant,
+                                    mutedZeroColor = vw.textMuted
+                                ),
+                                style = MaterialTheme.typography.labelSmall.tabular()
+                            )
+                        }
+                        Switch(
+                            checked = uiLayoutConfig.pinAppsWindowInCarLife,
+                            onCheckedChange = { pinned ->
+                                CarLifeUiLayoutPreferences.setPinAppsWindowInCarLife(context, pinned)
+                            },
+                            modifier = Modifier.testTag("pin_apps_window_carlife_switch"),
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = colorScheme.onPrimary,
+                                checkedTrackColor = colorScheme.primary,
+                                uncheckedThumbColor = colorScheme.onSurfaceVariant,
+                                uncheckedTrackColor = colorScheme.surfaceVariant
+                            )
+                        )
+                    }
+
                     // Тумблер «Заполнять область выреза камеры при подключении USB»
                     Row(
                         modifier = Modifier
@@ -2812,9 +2901,9 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
                             )
                             Text(
                                 text = if (keepAliveConfig.fillCameraCutoutOnUsb) {
-                                    "Вкл — скрывает системные панели, расширяет окно на вырез (а в «Зеркале» включает оверлей Shizuku) и полностью возвращает штатный экран после отключения USB"
+                                    "Вкл — расширяет окно на вырез камеры при активном USB"
                                 } else {
-                                    "Выкл — окно и системные панели сохраняют стандартный отступ у камеры"
+                                    "Выкл (рекомендуется) — базовое полотно 1 280 × 720 без выреза камеры (notch cutout)"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = colorScheme.onSurfaceVariant
@@ -3898,14 +3987,18 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
                     }
 
                     val activeCockpitDpi = CockpitProjectionManager.computeCockpitDensityDpi(configuredWidth)
+                    val formattedResolution = formatDimensionsWithThousands(configuredWidth, configuredHeight)
                     Text(
-                        text = if (isAutoHuResolution) {
-                            "Разрешение экрана ГУ: Авто (от ГУ) • Кодек ${configuredWidth}×${configuredHeight} • ${activeCockpitDpi} dpi"
-                        } else {
-                            "Разрешение экрана ГУ (ручной выбор): ${configuredWidth}×${configuredHeight} • ${activeCockpitDpi} dpi"
-                        },
-                        style = MaterialTheme.typography.labelMedium.tabular(),
-                        color = colorScheme.onSurfaceVariant
+                        text = formatNumberWithMutedZeros(
+                            text = if (isAutoHuResolution) {
+                                "Разрешение экрана ГУ: Авто (от ГУ) • Кодек $formattedResolution • $activeCockpitDpi dpi"
+                            } else {
+                                "Разрешение экрана ГУ (ручной выбор): $formattedResolution • $activeCockpitDpi dpi"
+                            },
+                            normalColor = colorScheme.onSurfaceVariant,
+                            mutedZeroColor = vw.textMuted
+                        ),
+                        style = MaterialTheme.typography.labelMedium.tabular()
                     )
 
                     SelectableOptionButton(
@@ -3928,21 +4021,21 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
                             modifier = Modifier.weight(1f)
                         )
                         SelectableOptionButton(
-                            label = "1024 × 600",
+                            label = "1 024 × 600",
                             selected = !isAutoHuResolution && configuredWidth == 1024 && configuredHeight == 600,
                             testTag = "res_600p_btn",
                             onClick = { onSelectResolution(1024, 600) },
                             modifier = Modifier.weight(1f)
                         )
                         SelectableOptionButton(
-                            label = "1024 × 800",
+                            label = "1 024 × 800",
                             selected = !isAutoHuResolution && configuredWidth == 1024 && configuredHeight == 800,
                             testTag = "res_800p_btn",
                             onClick = { onSelectResolution(1024, 800) },
                             modifier = Modifier.weight(1f)
                         )
                         SelectableOptionButton(
-                            label = "1280 × 720",
+                            label = "1 280 × 720",
                             selected = !isAutoHuResolution && configuredWidth == 1280 && configuredHeight == 720,
                             testTag = "res_720p_btn",
                             onClick = { onSelectResolution(1280, 720) },
@@ -3951,7 +4044,7 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
                     }
 
                     Text(
-                        text = "Битрейт кодека (рекомендуется 2.0 Мбит/с для чёткой карты)",
+                        text = "Битрейт кодека (рекомендуется 2 000 кбит/с для чёткой карты)",
                         style = MaterialTheme.typography.labelMedium.tabular(),
                         color = colorScheme.onSurfaceVariant
                     )
@@ -3968,14 +4061,14 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
                             modifier = Modifier.weight(1f)
                         )
                         SelectableOptionButton(
-                            label = "1.2 Мбит/с",
+                            label = "1 200 кбит/с",
                             selected = configuredBitrateKbps == 1200,
                             testTag = "bitrate_4m_btn",
                             onClick = { onSelectBitrate(1200) },
                             modifier = Modifier.weight(1f)
                         )
                         SelectableOptionButton(
-                            label = "2.0 Мбит/с",
+                            label = "2 000 кбит/с",
                             selected = configuredBitrateKbps == 2000,
                             testTag = "bitrate_6m_btn",
                             onClick = { onSelectBitrate(2000) },
@@ -4479,13 +4572,13 @@ private fun ProjectionEngineCard(
             ) {
                 MetricPill(
                     label = "H.264 NALS",
-                    value = "${proj.encodedNalFrames}",
-                    subValue = "${proj.encodedBytes / 1024} KiB",
+                    value = formatThousands(proj.encodedNalFrames),
+                    subValue = "${formatThousands(proj.encodedBytes / 1024)} KiB",
                     modifier = Modifier.weight(1f)
                 )
                 MetricPill(
                     label = "TOUCH INJECT",
-                    value = "${proj.injectedTouches}",
+                    value = formatThousands(proj.injectedTouches),
                     subValue = when (state.appMode) {
                         AppMode.MIRRORING -> "MIRROR A11Y"
                         AppMode.SHIZUKU_COCKPIT -> "SHIZUKU #${proj.virtualDisplayId}"
@@ -4495,7 +4588,7 @@ private fun ProjectionEngineCard(
                 )
                 MetricPill(
                     label = "SURFACE",
-                    value = "${state.configuredWidth}×${state.configuredHeight}",
+                    value = formatDimensionsWithThousands(state.configuredWidth, state.configuredHeight),
                     subValue = "${proj.fps} FPS • ${proj.virtualDisplayDpi}dpi",
                     modifier = Modifier.weight(1f)
                 )
@@ -4592,14 +4685,14 @@ private fun TransportControlsCard(
             ) {
                 MetricPill(
                     label = "RX КАДРЫ",
-                    value = "${state.rxFrames}",
-                    subValue = "${state.rxBytes} B",
+                    value = formatThousands(state.rxFrames),
+                    subValue = "${formatThousands(state.rxBytes)} B",
                     modifier = Modifier.weight(1f)
                 )
                 MetricPill(
                     label = "TX КАДРЫ",
-                    value = "${state.txFrames}",
-                    subValue = "${state.txBytes} B",
+                    value = formatThousands(state.txFrames),
+                    subValue = "${formatThousands(state.txBytes)} B",
                     modifier = Modifier.weight(1f)
                 )
                 MetricPill(
@@ -4685,14 +4778,20 @@ private fun MetricPill(
         )
         Spacer(modifier = Modifier.height(2.dp))
         Text(
-            text = value,
-            style = MaterialTheme.typography.titleMedium.tabular(),
-            color = colorScheme.onSurface
+            text = formatNumberWithMutedZeros(
+                text = value,
+                normalColor = colorScheme.onSurface,
+                mutedZeroColor = vw.textMuted
+            ),
+            style = MaterialTheme.typography.titleMedium.tabular()
         )
         Text(
-            text = subValue,
-            style = MaterialTheme.typography.labelSmall.tabular(),
-            color = vw.accentBlue
+            text = formatNumberWithMutedZeros(
+                text = subValue,
+                normalColor = vw.accentBlue,
+                mutedZeroColor = vw.textMuted
+            ),
+            style = MaterialTheme.typography.labelSmall.tabular()
         )
     }
 }
@@ -4761,9 +4860,12 @@ private fun ChannelMultiplexerGrid(
                                 color = colorScheme.onSurface
                             )
                             Text(
-                                text = "$count пакетов",
-                                style = MaterialTheme.typography.labelSmall.tabular(),
-                                color = if (count > 0) badgeColor else colorScheme.onSurfaceVariant
+                                text = formatNumberWithMutedZeros(
+                                    text = "${formatThousands(count)} пакетов",
+                                    normalColor = if (count > 0) badgeColor else colorScheme.onSurfaceVariant,
+                                    mutedZeroColor = vw.textMuted
+                                ),
+                                style = MaterialTheme.typography.labelSmall.tabular()
                             )
                         }
                     }

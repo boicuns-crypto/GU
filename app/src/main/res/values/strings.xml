@@ -6,4 +6,9 @@
     <string name="notif_Action_stop">Disconnect</string>
     <string name="accessibility_service_label">JETTA Connect (Управление экраном)</string>
     <string name="accessibility_touch_service_desc">JETTA Connect (Управление экраном) — проброс касаний и жестов с тачскрина ГУ на смартфон и второй экран</string>
+    <string name="sys_nav_mic">Голос</string>
+    <string name="sys_nav_recents">Недавние</string>
+    <string name="sys_nav_home">Домой</string>
+    <string name="sys_nav_back">Назад</string>
+    <string name="setting_pin_apps_carlife_title">Фиксировать окно приложений в CarLife</string>
 </resources>

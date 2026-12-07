@@ -6,6 +6,7 @@ import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.os.IBinder
 import android.util.Log
+import android.view.Display
 import androidx.annotation.VisibleForTesting
 import com.example.BuildConfig
 import java.util.concurrent.Executors
@@ -281,16 +282,52 @@ object CarLifeShizukuManager {
     fun launchAppOnDisplay(
         packageName: String,
         activityName: String,
-        displayId: Int
+        displayId: Int,
+        boundsLeft: Int? = null,
+        boundsTop: Int = 0,
+        boundsRight: Int? = null,
+        boundsBottom: Int? = null
     ): Boolean {
         val service = userService ?: return false
         return runCatching {
-            service.launchAppOnDisplay(packageName, activityName, displayId)
+            if (boundsLeft != null && boundsRight != null && boundsBottom != null) {
+                service.launchAppOnDisplayWithBounds(
+                    packageName,
+                    activityName,
+                    displayId,
+                    boundsLeft,
+                    boundsTop,
+                    boundsRight,
+                    boundsBottom
+                )
+            } else {
+                service.launchAppOnDisplay(packageName, activityName, displayId)
+            }
             true
         }.onFailure { e ->
             Log.w(TAG, "launchAppOnDisplay IPC failed: ${e.message}")
             handleIpcFailure()
         }.getOrDefault(false)
+    }
+
+    fun resizePackageOnDisplayAsync(
+        packageName: String,
+        displayId: Int,
+        left: Int,
+        top: Int,
+        right: Int,
+        bottom: Int
+    ) {
+        val service = userService ?: return
+        if (packageName.isBlank() || displayId < Display.DEFAULT_DISPLAY) return
+        asyncExecutor.execute {
+            runCatching {
+                service.resizePackageOnDisplay(packageName, displayId, left, top, right, bottom)
+            }.onFailure { e ->
+                Log.w(TAG, "resizePackageOnDisplay IPC failed: ${e.message}")
+                handleIpcFailure()
+            }
+        }
     }
 
     fun injectTouch(

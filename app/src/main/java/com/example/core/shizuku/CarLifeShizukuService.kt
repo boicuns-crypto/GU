@@ -44,13 +44,36 @@ class CarLifeShizukuService : ICarLifeShizukuService.Stub {
         activityName: String?,
         displayId: Int
     ) {
+        launchAppOnDisplayWithBounds(
+            packageName = packageName,
+            activityName = activityName,
+            displayId = displayId,
+            left = RIGHT_PANE_LEFT_PX,
+            top = 0,
+            right = RIGHT_PANE_RIGHT_PX,
+            bottom = RIGHT_PANE_BOTTOM_PX - 56
+        )
+    }
+
+    override fun launchAppOnDisplayWithBounds(
+        packageName: String?,
+        activityName: String?,
+        displayId: Int,
+        left: Int,
+        top: Int,
+        right: Int,
+        bottom: Int
+    ) {
         val pkg = packageName?.trim().orEmpty()
         if (pkg.isEmpty() || displayId < Display.DEFAULT_DISPLAY) return
         val act = activityName?.trim().orEmpty()
+        val safeLeft = left.coerceAtLeast(0)
+        val safeTop = top.coerceAtLeast(0)
+        val safeRight = right.coerceAtLeast(safeLeft + 1)
+        val safeBottom = bottom.coerceAtLeast(safeTop + 1)
 
         commandExecutor.execute {
             runCatching {
-                // 1. Try Freeform launch in right area (x = 250..1280, y = 0..720)
                 val freeformCmd = buildStartCommand(
                     packageName = pkg,
                     activityName = act,
@@ -59,19 +82,17 @@ class CarLifeShizukuService : ICarLifeShizukuService.Stub {
                 )
                 val freeformResult = execShellCommandDetailed(freeformCmd)
                 if (freeformResult.isSuccess) {
-                    // Best-effort task bounds resize to right pane (250, 0, 1280, 720)
                     tryResizeTopTaskOnDisplay(
                         packageName = pkg,
                         displayId = displayId,
-                        left = RIGHT_PANE_LEFT_PX,
-                        top = 0,
-                        right = RIGHT_PANE_RIGHT_PX,
-                        bottom = RIGHT_PANE_BOTTOM_PX
+                        left = safeLeft,
+                        top = safeTop,
+                        right = safeRight,
+                        bottom = safeBottom
                     )
                     return@runCatching
                 }
 
-                // 2. Fallback: standard fullscreen launch on VirtualDisplay (left 250px VW panel overlays edge)
                 val fullscreenCmd = buildStartCommand(
                     packageName = pkg,
                     activityName = act,
@@ -89,8 +110,34 @@ class CarLifeShizukuService : ICarLifeShizukuService.Stub {
                     execShellCommandDetailed(genericLauncherCmd)
                 }
             }.onFailure { e ->
-                Log.w(TAG, "launchAppOnDisplay failed for $pkg on display $displayId: ${e.message}")
+                Log.w(TAG, "launchAppOnDisplayWithBounds failed for $pkg on display $displayId: ${e.message}")
             }
+        }
+    }
+
+    override fun resizePackageOnDisplay(
+        packageName: String?,
+        displayId: Int,
+        left: Int,
+        top: Int,
+        right: Int,
+        bottom: Int
+    ) {
+        val pkg = packageName?.trim().orEmpty()
+        if (pkg.isEmpty() || displayId < Display.DEFAULT_DISPLAY) return
+        val safeLeft = left.coerceAtLeast(0)
+        val safeTop = top.coerceAtLeast(0)
+        val safeRight = right.coerceAtLeast(safeLeft + 1)
+        val safeBottom = bottom.coerceAtLeast(safeTop + 1)
+        commandExecutor.execute {
+            tryResizeTopTaskOnDisplay(
+                packageName = pkg,
+                displayId = displayId,
+                left = safeLeft,
+                top = safeTop,
+                right = safeRight,
+                bottom = safeBottom
+            )
         }
     }
 

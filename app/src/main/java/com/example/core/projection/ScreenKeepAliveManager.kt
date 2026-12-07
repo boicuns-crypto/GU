@@ -98,15 +98,15 @@ data class ScreenKeepAliveConfig(
      */
     val autoConfirmMediaProjection: Boolean = true,
     /**
-     * Automatically extends the app window into the display camera cutout area (`LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS` / `SHORT_EDGES`),
-     * hides system bars while USB streaming is active (plus optional Shizuku `noCutout` overlay in Mirroring mode),
-     * and restores default cutout/system bars cleanly upon USB disconnect or service shutdown.
+     * Optional camera cutout fill while USB streaming is active.
+     * Defaults to `false` so base 1280×720 rendering never enters the notch/camera cutout region.
      */
-    val fillCameraCutoutOnUsb: Boolean = true,
+    val fillCameraCutoutOnUsb: Boolean = false,
     /**
-     * Active H.264 video scaling / aspect-ratio variant across all 4 Head Unit resolutions.
+     * Active H.264 video scaling / aspect-ratio variant across all Head Unit resolutions.
+     * Defaults to [MirrorVideoScaleMode.FIT_NATIVE] (proportional fit without forced 16:9 cropping).
      */
-    val videoScaleMode: MirrorVideoScaleMode = MirrorVideoScaleMode.CENTER_CROP_FULLSCREEN
+    val videoScaleMode: MirrorVideoScaleMode = MirrorVideoScaleMode.FIT_NATIVE
 )
 
 /**
@@ -148,7 +148,7 @@ object ScreenKeepAlivePreferences {
     private const val KEY_AUTO_WAKE_SCREEN_OFF = "screen_auto_wake_on_off"
     private const val KEY_AUTO_CONFIRM_MP = "screen_auto_confirm_media_projection"
     private const val KEY_FILL_CAMERA_CUTOUT_USB = "screen_fill_camera_cutout_on_usb"
-    private const val KEY_VIDEO_SCALE_MODE = "mirror_video_scale_mode_v1"
+    private const val KEY_VIDEO_SCALE_MODE = "mirror_video_scale_mode_v2"
 
     private val _config = MutableStateFlow(ScreenKeepAliveConfig())
     val config: StateFlow<ScreenKeepAliveConfig> = _config.asStateFlow()
@@ -168,9 +168,9 @@ object ScreenKeepAlivePreferences {
             autoRotateLeftOnUsb = prefs.getBoolean(KEY_AUTO_ROTATE_LEFT_USB, true),
             autoWakeOnScreenOff = prefs.getBoolean(KEY_AUTO_WAKE_SCREEN_OFF, false),
             autoConfirmMediaProjection = prefs.getBoolean(KEY_AUTO_CONFIRM_MP, true),
-            fillCameraCutoutOnUsb = prefs.getBoolean(KEY_FILL_CAMERA_CUTOUT_USB, true),
+            fillCameraCutoutOnUsb = prefs.getBoolean(KEY_FILL_CAMERA_CUTOUT_USB, false),
             videoScaleMode = MirrorVideoScaleMode.fromId(
-                prefs.getString(KEY_VIDEO_SCALE_MODE, MirrorVideoScaleMode.CENTER_CROP_FULLSCREEN.id)
+                prefs.getString(KEY_VIDEO_SCALE_MODE, MirrorVideoScaleMode.FIT_NATIVE.id)
             )
         )
     }
