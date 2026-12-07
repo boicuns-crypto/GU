@@ -58,6 +58,14 @@ object CarLifeShizukuManager {
     var noCutoutOverlayEnabledByBridge: Boolean = false
         private set
 
+    @Volatile
+    var mirrorDensityOverrideAppliedByBridge: Boolean = false
+        private set
+
+    @Volatile
+    var activeMirrorDensityDpi: Int = 0
+        private set
+
     private val listenersInitialized = AtomicBoolean(false)
     private val bindingInProgress = AtomicBoolean(false)
     private val asyncExecutor = Executors.newSingleThreadExecutor { runnable ->
@@ -400,15 +408,66 @@ object CarLifeShizukuManager {
         }
     }
 
+    fun setMirrorDensityOverrideEnabled(enabled: Boolean, targetDpi: Int = 384): Boolean {
+        if (!enabled && !mirrorDensityOverrideAppliedByBridge) {
+            return true
+        }
+        if (enabled && mirrorDensityOverrideAppliedByBridge && activeMirrorDensityDpi == targetDpi) {
+            return true
+        }
+        val service = userService ?: run {
+            if (!enabled) {
+                mirrorDensityOverrideAppliedByBridge = false
+                activeMirrorDensityDpi = 0
+            }
+            return false
+        }
+        return runCatching {
+            val ok = service.setMirrorDensityOverrideEnabled(enabled, targetDpi)
+            if (enabled) {
+                mirrorDensityOverrideAppliedByBridge = ok
+                activeMirrorDensityDpi = if (ok) targetDpi else 0
+            } else {
+                mirrorDensityOverrideAppliedByBridge = false
+                activeMirrorDensityDpi = 0
+            }
+            ok
+        }.onFailure { e ->
+            Log.w(TAG, "setMirrorDensityOverrideEnabled($enabled, $targetDpi) IPC failed: ${e.message}")
+            if (!enabled) {
+                mirrorDensityOverrideAppliedByBridge = false
+                activeMirrorDensityDpi = 0
+            }
+            handleIpcFailure()
+        }.getOrDefault(false)
+    }
+
+    fun setMirrorDensityOverrideEnabledAsync(enabled: Boolean, targetDpi: Int = 384) {
+        if (!enabled && !mirrorDensityOverrideAppliedByBridge) return
+        if (enabled && mirrorDensityOverrideAppliedByBridge && activeMirrorDensityDpi == targetDpi) return
+        if (userService == null) {
+            if (!enabled) {
+                mirrorDensityOverrideAppliedByBridge = false
+                activeMirrorDensityDpi = 0
+            }
+            return
+        }
+        asyncExecutor.execute {
+            setMirrorDensityOverrideEnabled(enabled, targetDpi)
+        }
+    }
+
     fun cleanupAndResetThenUnbind(context: Context? = appContext) {
         val ctx = context?.applicationContext ?: context ?: appContext
         if (userService == null) {
             noCutoutOverlayEnabledByBridge = false
+            mirrorDensityOverrideAppliedByBridge = false
             unbindUserService(ctx)
             return
         }
         asyncExecutor.execute {
             runCatching { setNoCutoutOverlayEnabled(false) }
+            runCatching { setMirrorDensityOverrideEnabled(false) }
             unbindUserService(ctx)
         }
     }
@@ -474,6 +533,8 @@ object CarLifeShizukuManager {
         userService = null
         autoBindWhenReady = false
         noCutoutOverlayEnabledByBridge = false
+        mirrorDensityOverrideAppliedByBridge = false
+        activeMirrorDensityDpi = 0
         bindingInProgress.set(false)
         _status.value = ShizukuStatusState()
     }

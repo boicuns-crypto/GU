@@ -156,7 +156,10 @@ import com.example.feature.cockpit.CockpitUiStateController
 import com.example.feature.cockpit.MediaPlayerController
 import com.example.feature.cockpit.MediaState
 import com.example.protocol.carlife.CarLifeChannel
+import com.example.ui.components.CarLifeSystemControlBar
 import com.example.ui.guide.SetupGuideScreen
+import com.example.ui.settings.ExperimentalModeSettingsCard
+import com.example.ui.settings.MirroringQuickTuningCard
 import com.example.ui.settings.ScreenKeepAliveSettingsCard
 import com.example.ui.settings.TouchSensitivitySettingsCard
 import com.example.ui.theme.CockpitIcons
@@ -191,6 +194,7 @@ class MainActivity : ComponentActivity() {
                 cancelPendingAutoStartBroadcast()
                 restoreDefaultWindowCutoutAndBars()
                 CarLifeShizukuManager.setNoCutoutOverlayEnabledAsync(false)
+                CarLifeShizukuManager.setMirrorDensityOverrideEnabledAsync(false)
             }
         }
     }
@@ -338,7 +342,9 @@ class MainActivity : ComponentActivity() {
             val snapshot = CarLifeShizukuManager.refreshStatus(this)
             val appMode = BridgeTelemetryBus.runtimeState.value.appMode
             val cfg = ScreenKeepAlivePreferences.config.value
-            val needShizukuForMirroring = appMode == AppMode.MIRRORING && cfg.fillCameraCutoutOnUsb
+            val layoutCfg = CarLifeUiLayoutPreferences.config.value
+            val needShizukuForMirroring = appMode == AppMode.MIRRORING &&
+                (cfg.fillCameraCutoutOnUsb || layoutCfg.mirrorDpiPreset.overrideDpi != null)
             if ((appMode == AppMode.SHIZUKU_COCKPIT || needShizukuForMirroring) &&
                 snapshot.isBinderAlive &&
                 snapshot.hasPermission
@@ -997,6 +1003,61 @@ fun CarLifeBridgeApp(
                     }
                 }
             }
+        },
+        bottomBar = {
+            val barHeightDp = CarLifeViewportCalculator
+                .computeControlBarHeightPx(configuration.screenHeightDp)
+                .dp
+            CarLifeSystemControlBar(
+                onMicClick = {
+                    runCatching {
+                        val voiceIntent = Intent(Intent.ACTION_VOICE_COMMAND).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        context.startActivity(voiceIntent)
+                    }
+                },
+                onRecentsClick = {
+                    if (runtimeState.appMode == AppMode.SHIZUKU_COCKPIT) {
+                        CarLifeShizukuManager.sendKeyEventAsync(
+                            KeyEvent.KEYCODE_APP_SWITCH,
+                            runtimeState.projectionStats.virtualDisplayId
+                        )
+                    } else {
+                        CarLifeAccessibilityService.instance?.performRecentsAction()
+                    }
+                },
+                onHomeClick = {
+                    selectedTab = defaultTab
+                    CockpitUiStateController.showGrid()
+                    when (runtimeState.appMode) {
+                        AppMode.SHIZUKU_COCKPIT -> CarLifeShizukuManager.sendKeyEventAsync(
+                            KeyEvent.KEYCODE_HOME,
+                            runtimeState.projectionStats.virtualDisplayId
+                        )
+                        AppMode.MIRRORING -> CarLifeAccessibilityService.instance?.performHomeAction()
+                        AppMode.COCKPIT -> Unit
+                    }
+                },
+                onBackClick = {
+                    if (effectiveSelectedTab == 0) {
+                        if (!CockpitUiStateController.handleCockpitBack()) {
+                            if (runtimeState.appMode == AppMode.SHIZUKU_COCKPIT) {
+                                CarLifeShizukuManager.sendKeyEventAsync(
+                                    KeyEvent.KEYCODE_BACK,
+                                    runtimeState.projectionStats.virtualDisplayId
+                                )
+                            } else {
+                                CarLifeAccessibilityService.instance?.performBackAction()
+                            }
+                        }
+                    } else {
+                        selectedTab = defaultTab
+                    }
+                },
+                barHeight = barHeightDp,
+                respectNavigationBarInsets = true
+            )
         }
     ) { innerPadding ->
         BoxWithConstraints(
@@ -1009,9 +1070,7 @@ fun CarLifeBridgeApp(
                 modifier = Modifier
                     .fillMaxSize()
                     .windowInsetsPadding(
-                        WindowInsets.safeDrawing.only(
-                            WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom
-                        )
+                        WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)
                     ),
                 verticalAlignment = Alignment.Top
             ) {
@@ -2815,14 +2874,21 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
                     val baseGeometry = remember(
                         state.configuredWidth,
                         state.configuredHeight,
-                        uiLayoutConfig.pinAppsWindowInCarLife
+                        uiLayoutConfig.pinAppsWindowInCarLife,
+                        uiLayoutConfig.force16by9Format
                     ) {
                         CarLifeViewportCalculator.computeWorkspaceGeometry(
                             totalWidthPx = state.configuredWidth.coerceAtLeast(1280),
                             totalHeightPx = state.configuredHeight.coerceAtLeast(720),
                             pinAppsWindowInCarLife = uiLayoutConfig.pinAppsWindowInCarLife,
-                            isCarLifeContentActive = true
+                            isCarLifeContentActive = true,
+                            force16by9Format = uiLayoutConfig.force16by9Format
                         )
+                    }
+                    val activePreviewRect = if (uiLayoutConfig.force16by9Format) {
+                        baseGeometry.aspectFittedContentRect
+                    } else {
+                        baseGeometry.carLifeContainerRect
                     }
                     Row(
                         modifier = Modifier
@@ -2849,9 +2915,9 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
                             Text(
                                 text = formatNumberWithMutedZeros(
                                     text = if (uiLayoutConfig.pinAppsWindowInCarLife) {
-                                        "Вкл — панель приложений закреплена слева, окно CarLife автоматически подгоняется в свободную область (${formatDimensionsWithThousands(baseGeometry.carLifeContainerRect.width, baseGeometry.carLifeContainerRect.height)}) без обрезания"
+                                        "Вкл — панель приложений закреплена слева, окно CarLife автоматически подгоняется в свободную область (${formatDimensionsWithThousands(activePreviewRect.width, activePreviewRect.height)}) без обрезания"
                                     } else {
-                                        "Выкл — панель приложений скрывается при открытии CarLife-контента, рабочая область расширяется на 100% экрана (${formatDimensionsWithThousands(baseGeometry.carLifeContainerRect.width, baseGeometry.carLifeContainerRect.height)})"
+                                        "Выкл — панель приложений скрывается при открытии CarLife-контента, рабочая область расширяется до панели кнопок (${formatDimensionsWithThousands(activePreviewRect.width, activePreviewRect.height)})"
                                     },
                                     normalColor = colorScheme.onSurfaceVariant,
                                     mutedZeroColor = vw.textMuted
@@ -2863,6 +2929,12 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
                             checked = uiLayoutConfig.pinAppsWindowInCarLife,
                             onCheckedChange = { pinned ->
                                 CarLifeUiLayoutPreferences.setPinAppsWindowInCarLife(context, pinned)
+                                if (state.isServiceRunning) {
+                                    val updateIntent = Intent(context, BridgeForegroundService::class.java).apply {
+                                        action = BridgeForegroundService.ACTION_UPDATE_SCREEN_KEEP_ALIVE
+                                    }
+                                    safeStartService(context, updateIntent)
+                                }
                             },
                             modifier = Modifier.testTag("pin_apps_window_carlife_switch"),
                             colors = SwitchDefaults.colors(
@@ -3535,8 +3607,26 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
         }
 
         // 3 & 4. Рабочие параметры, специфичные для выбранного типа подключения
+        val notifyServiceConfigChanged = {
+            if (state.isServiceRunning) {
+                val intent = Intent(context, BridgeForegroundService::class.java).apply {
+                    action = BridgeForegroundService.ACTION_UPDATE_SCREEN_KEEP_ALIVE
+                }
+                safeStartService(context, intent)
+            }
+        }
         when (activeAppMode) {
             AppMode.MIRRORING -> {
+                // Быстрая подстройка масштаба (DPI 180/384/320/280), вписывания (Без обрезания / 16:9) и альбомной ориентации
+                item {
+                    MirroringQuickTuningCard(
+                        activeAppMode = activeAppMode,
+                        configuredWidth = configuredWidth,
+                        configuredHeight = configuredHeight,
+                        onNotifyServiceConfigChanged = notifyServiceConfigChanged
+                    )
+                }
+
                 // Чувствительность тача (0x0006) — актуальна только для режима «Зеркало»
                 item {
                     TouchSensitivitySettingsCard()
@@ -3548,14 +3638,7 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
                         keepAliveState = state.screenKeepAliveState,
                         hasOverlayPermission = checklistStatus.step2OverlayGranted,
                         onOpenOverlaySettings = onOpenOverlaySettings,
-                        onNotifyServiceConfigChanged = {
-                            if (state.isServiceRunning) {
-                                val intent = Intent(context, BridgeForegroundService::class.java).apply {
-                                    action = BridgeForegroundService.ACTION_UPDATE_SCREEN_KEEP_ALIVE
-                                }
-                                safeStartService(context, intent)
-                            }
-                        }
+                        onNotifyServiceConfigChanged = notifyServiceConfigChanged
                     )
                 }
             }
@@ -3612,6 +3695,14 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
                             }
                         }
                     }
+                }
+
+                item {
+                    ExperimentalModeSettingsCard(
+                        configuredWidth = configuredWidth,
+                        configuredHeight = configuredHeight,
+                        onNotifyServiceConfigChanged = notifyServiceConfigChanged
+                    )
                 }
             }
 
@@ -3713,6 +3804,14 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
                             }
                         }
                     }
+                }
+
+                item {
+                    ExperimentalModeSettingsCard(
+                        configuredWidth = configuredWidth,
+                        configuredHeight = configuredHeight,
+                        onNotifyServiceConfigChanged = notifyServiceConfigChanged
+                    )
                 }
             }
         }

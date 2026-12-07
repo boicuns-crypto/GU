@@ -39,6 +39,12 @@ class CarLifeShizukuService : ICarLifeShizukuService.Stub {
     @Volatile
     private var noCutoutOverlayEnabledByService: Boolean = false
 
+    @Volatile
+    private var mirrorDensityOverrideActiveByService: Boolean = false
+
+    @Volatile
+    private var savedPriorOverrideDensityDpi: Int? = null
+
     override fun launchAppOnDisplay(
         packageName: String?,
         activityName: String?,
@@ -242,12 +248,48 @@ class CarLifeShizukuService : ICarLifeShizukuService.Stub {
         }.getOrDefault(false)
     }
 
+    override fun setMirrorDensityOverrideEnabled(enabled: Boolean, targetDpi: Int): Boolean {
+        return runCatching {
+            if (enabled) {
+                val safeDpi = targetDpi.coerceIn(160, 640)
+                if (!mirrorDensityOverrideActiveByService) {
+                    val currentDump = execShellCommandDetailed(arrayOf("wm", "density"))
+                    savedPriorOverrideDensityDpi = parseOverrideDensityDpi(currentDump.stdout)
+                }
+                val res = execShellCommandDetailed(arrayOf("wm", "density", safeDpi.toString()))
+                if (res.isSuccess) {
+                    mirrorDensityOverrideActiveByService = true
+                }
+                res.isSuccess
+            } else {
+                val restoreCmd = buildRestoreDensityCommand(savedPriorOverrideDensityDpi)
+                val res = execShellCommandDetailed(restoreCmd)
+                mirrorDensityOverrideActiveByService = false
+                savedPriorOverrideDensityDpi = null
+                res.isSuccess
+            }
+        }.onFailure { e ->
+            Log.w(TAG, "setMirrorDensityOverrideEnabled($enabled, $targetDpi) failed: ${e.message}")
+            if (!enabled) {
+                mirrorDensityOverrideActiveByService = false
+                savedPriorOverrideDensityDpi = null
+            }
+        }.getOrDefault(false)
+    }
+
     override fun destroy() {
         if (noCutoutOverlayEnabledByService) {
             runCatching {
                 execShellCommandDetailed(buildNoCutoutOverlayCommand(enable = false))
             }
             noCutoutOverlayEnabledByService = false
+        }
+        if (mirrorDensityOverrideActiveByService) {
+            runCatching {
+                execShellCommandDetailed(buildRestoreDensityCommand(savedPriorOverrideDensityDpi))
+            }
+            mirrorDensityOverrideActiveByService = false
+            savedPriorOverrideDensityDpi = null
         }
         runCatching { commandExecutor.shutdownNow() }
         exitProcess(0)
@@ -292,7 +334,21 @@ class CarLifeShizukuService : ICarLifeShizukuService.Stub {
         const val WINDOWING_MODE_FREEFORM = 5
         const val RIGHT_PANE_LEFT_PX = 250
         const val RIGHT_PANE_RIGHT_PX = 1280
-        const val RIGHT_PANE_BOTTOM_PX = 720
+        const val RIGHT_PANE_BOTTOM_PX = 720 - 56
+
+        internal fun parseOverrideDensityDpi(wmDensityOutput: String): Int? {
+            if (wmDensityOutput.isBlank()) return null
+            val match = Regex("""Override density:\s*(\d+)""", RegexOption.IGNORE_CASE)
+                .find(wmDensityOutput)
+            return match?.groupValues?.getOrNull(1)?.toIntOrNull()
+        }
+
+        internal fun buildRestoreDensityCommand(priorOverrideDpi: Int?): Array<String> =
+            if (priorOverrideDpi != null && priorOverrideDpi in 120..800) {
+                arrayOf("wm", "density", priorOverrideDpi.toString())
+            } else {
+                arrayOf("wm", "density", "reset")
+            }
 
         internal fun buildNoCutoutOverlayCommand(enable: Boolean): Array<String> = arrayOf(
             "cmd",

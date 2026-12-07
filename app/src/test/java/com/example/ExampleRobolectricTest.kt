@@ -62,10 +62,12 @@ import com.example.ui.theme.ThemeMode
 import com.example.ui.theme.ThemePreferences
 import com.example.ui.theme.VwDarkColorScheme
 import com.example.ui.theme.VwLightColorScheme
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -475,6 +477,8 @@ class ExampleRobolectricTest {
       }
 
       override fun setNoCutoutOverlayEnabled(enabled: Boolean): Boolean = true
+
+      override fun setMirrorDensityOverrideEnabled(enabled: Boolean, targetDpi: Int): Boolean = false
 
       override fun destroy() = Unit
     }
@@ -1379,6 +1383,7 @@ class ExampleRobolectricTest {
 
       override fun sendKeyEvent(keyCode: Int, displayId: Int) = Unit
       override fun setNoCutoutOverlayEnabled(enabled: Boolean): Boolean = false
+      override fun setMirrorDensityOverrideEnabled(enabled: Boolean, targetDpi: Int): Boolean = false
       override fun destroy() = Unit
     }
 
@@ -2171,60 +2176,73 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun `CarLifeViewportCalculator uses full 1280x720 height without control bar and toggles left panel cleanly`() {
+  fun `CarLifeViewportCalculator reserves fixed 56px control bar, toggles left panel, and applies optional 16by9 fit`() {
     val context = ApplicationProvider.getApplicationContext<Context>()
     com.example.core.projection.CarLifeUiLayoutPreferences.clear(context)
     try {
-      // Default config has pinAppsWindowInCarLife = true and persists updates
+      // Default config: pinAppsWindowInCarLife = true, force16by9Format = false, mirrorDpiPreset = AUTO
       val defaults = com.example.core.projection.CarLifeUiLayoutPreferences.init(context)
       assertTrue(defaults.pinAppsWindowInCarLife)
+      assertFalse(defaults.force16by9Format)
+      assertEquals(com.example.core.projection.MirrorDpiPreset.AUTO, defaults.mirrorDpiPreset)
       com.example.core.projection.CarLifeUiLayoutPreferences.setPinAppsWindowInCarLife(context, false)
       assertFalse(com.example.core.projection.CarLifeUiLayoutPreferences.init(context).pinAppsWindowInCarLife)
       com.example.core.projection.CarLifeUiLayoutPreferences.setPinAppsWindowInCarLife(context, true)
       assertTrue(com.example.core.projection.CarLifeUiLayoutPreferences.init(context).pinAppsWindowInCarLife)
 
-      // 1. Pinned ON at 1280x720: zero bottom control bar, apps panel [0..250], CarLife [250..1280], full 720 height
-      val pinned = com.example.core.projection.CarLifeViewportCalculator.computeWorkspaceGeometry(
+      // 1. Pinned ON + force16by9Format = false at 1280x720: fixed 56px bottom bar [664..720], apps [0..250], CarLife [250..1280, 0..664]
+      val pinnedBase = com.example.core.projection.CarLifeViewportCalculator.computeWorkspaceGeometry(
         totalWidthPx = 1280,
         totalHeightPx = 720,
         pinAppsWindowInCarLife = true,
-        isCarLifeContentActive = true
+        isCarLifeContentActive = true,
+        force16by9Format = false
       )
-      assertEquals(0, pinned.controlBarRect.height)
-      assertEquals(720, pinned.controlBarRect.top)
-      assertEquals(720, pinned.controlBarRect.bottom)
-      assertTrue(pinned.isAppsPanelVisible)
-      assertEquals(0, pinned.appsPanelRect.left)
-      assertEquals(250, pinned.appsPanelRect.right)
-      assertEquals(720, pinned.appsPanelRect.bottom)
-      assertEquals(250, pinned.carLifeContainerRect.left)
-      assertEquals(1280, pinned.carLifeContainerRect.right)
-      assertEquals(720, pinned.carLifeContainerRect.bottom)
-      // Aspect-fitted rect never exceeds container width/height and preserves 16:9 ratio without cropping
-      assertTrue(pinned.aspectFittedContentRect.left >= pinned.carLifeContainerRect.left)
-      assertTrue(pinned.aspectFittedContentRect.right <= pinned.carLifeContainerRect.right)
-      assertTrue(pinned.aspectFittedContentRect.top >= pinned.carLifeContainerRect.top)
-      assertTrue(pinned.aspectFittedContentRect.bottom <= pinned.carLifeContainerRect.bottom)
-      val pinnedRatio = pinned.aspectFittedContentRect.width.toFloat() / pinned.aspectFittedContentRect.height.toFloat()
+      assertEquals(56, pinnedBase.controlBarRect.height)
+      assertEquals(664, pinnedBase.controlBarRect.top)
+      assertEquals(720, pinnedBase.controlBarRect.bottom)
+      assertTrue(pinnedBase.isAppsPanelVisible)
+      assertEquals(0, pinnedBase.appsPanelRect.left)
+      assertEquals(250, pinnedBase.appsPanelRect.right)
+      assertEquals(664, pinnedBase.appsPanelRect.bottom)
+      assertEquals(250, pinnedBase.carLifeContainerRect.left)
+      assertEquals(1280, pinnedBase.carLifeContainerRect.right)
+      assertEquals(664, pinnedBase.carLifeContainerRect.bottom)
+      assertEquals(pinnedBase.carLifeContainerRect, pinnedBase.aspectFittedContentRect)
+
+      // 2. Pinned ON + force16by9Format = true: aspectFittedContentRect enforces 16:9 inside container bounds
+      val pinned16x9 = com.example.core.projection.CarLifeViewportCalculator.computeWorkspaceGeometry(
+        totalWidthPx = 1280,
+        totalHeightPx = 720,
+        pinAppsWindowInCarLife = true,
+        isCarLifeContentActive = true,
+        force16by9Format = true
+      )
+      assertTrue(pinned16x9.aspectFittedContentRect.left >= pinned16x9.carLifeContainerRect.left)
+      assertTrue(pinned16x9.aspectFittedContentRect.right <= pinned16x9.carLifeContainerRect.right)
+      assertTrue(pinned16x9.aspectFittedContentRect.top >= pinned16x9.carLifeContainerRect.top)
+      assertTrue(pinned16x9.aspectFittedContentRect.bottom <= pinned16x9.carLifeContainerRect.bottom)
+      val pinnedRatio = pinned16x9.aspectFittedContentRect.width.toFloat() / pinned16x9.aspectFittedContentRect.height.toFloat()
       assertEquals(16f / 9f, pinnedRatio, 0.02f)
 
-      // 2. Pinned OFF + CarLife active at 1280x720: left sidebar collapses, container spans full 1280x720
+      // 3. Pinned OFF + CarLife active at 1280x720: left sidebar collapses, container expands to controlBarRect.top (664)
       val unpinnedActive = com.example.core.projection.CarLifeViewportCalculator.computeWorkspaceGeometry(
         totalWidthPx = 1280,
         totalHeightPx = 720,
         pinAppsWindowInCarLife = false,
-        isCarLifeContentActive = true
+        isCarLifeContentActive = true,
+        force16by9Format = true
       )
       assertFalse(unpinnedActive.isAppsPanelVisible)
       assertEquals(0, unpinnedActive.appsPanelRect.width)
       assertEquals(0, unpinnedActive.carLifeContainerRect.left)
       assertEquals(1280, unpinnedActive.carLifeContainerRect.right)
-      assertEquals(720, unpinnedActive.carLifeContainerRect.bottom)
-      assertEquals(0, unpinnedActive.controlBarRect.height)
+      assertEquals(664, unpinnedActive.carLifeContainerRect.bottom)
+      assertEquals(56, unpinnedActive.controlBarRect.height)
       val unpinnedRatio = unpinnedActive.aspectFittedContentRect.width.toFloat() / unpinnedActive.aspectFittedContentRect.height.toFloat()
       assertEquals(16f / 9f, unpinnedRatio, 0.02f)
 
-      // 3. Pinned OFF + Launcher grid idle: sidebar stays visible for app selection
+      // 4. Pinned OFF + Launcher grid idle: sidebar stays visible for app selection
       val unpinnedIdle = com.example.core.projection.CarLifeViewportCalculator.computeWorkspaceGeometry(
         totalWidthPx = 1280,
         totalHeightPx = 720,
@@ -2234,7 +2252,7 @@ class ExampleRobolectricTest {
       assertTrue(unpinnedIdle.isAppsPanelVisible)
       assertEquals(250, unpinnedIdle.appsPanelRect.width)
       assertEquals(250, unpinnedIdle.carLifeContainerRect.left)
-      assertEquals(720, unpinnedIdle.carLifeContainerRect.bottom)
+      assertEquals(664, unpinnedIdle.carLifeContainerRect.bottom)
     } finally {
       com.example.core.projection.CarLifeUiLayoutPreferences.clear(context)
     }
@@ -2263,14 +2281,21 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun `Shizuku touch routing dispatches full 720px height and toggles left panel by pinAppsWindow`() {
+  fun `Shizuku touch routing dispatches fixed 56px bottom bar and toggles left panel by pinAppsWindow`() {
     val context = ApplicationProvider.getApplicationContext<Context>()
     val injectedTouches = mutableListOf<Triple<Int, Float, Float>>()
     val leftPanelEvents = mutableListOf<Triple<Int, Float, Float>>()
+    val systemBarEvents = mutableListOf<Triple<Int, Float, Float>>()
 
     val fakeLeftPanelView = object : android.view.View(context) {
       override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         leftPanelEvents += Triple(event.actionMasked, event.x, event.y)
+        return true
+      }
+    }
+    val fakeSystemBarView = object : android.view.View(context) {
+      override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        systemBarEvents += Triple(event.actionMasked, event.x, event.y)
         return true
       }
     }
@@ -2298,6 +2323,7 @@ class ExampleRobolectricTest {
       }
       override fun sendKeyEvent(keyCode: Int, displayId: Int) = Unit
       override fun setNoCutoutOverlayEnabled(enabled: Boolean): Boolean = false
+      override fun setMirrorDensityOverrideEnabled(enabled: Boolean, targetDpi: Int): Boolean = false
       override fun destroy() = Unit
     }
 
@@ -2311,14 +2337,14 @@ class ExampleRobolectricTest {
       manager.appMode = AppMode.SHIZUKU_COCKPIT
       manager.isShizukuLauncherGridVisible = false
       manager.shizukuLeftPanelViewForTesting = fakeLeftPanelView
+      manager.shizukuSystemBarViewForTesting = fakeSystemBarView
 
       kotlinx.coroutines.runBlocking {
-        // 1. Pinned mode: bottom-area touch (y = 690) routes cleanly inside 720px frame:
-        //    left panel x = 120 goes to leftPanelView, right area x = 500 goes directly to Shizuku app
+        // 1. Fixed bottom control bar touch (y = 690 >= 664) routes to systemBarView with localY = 26
         manager.injectTouchPacket(
           CarLifeTouchPacket(
             androidAction = MotionEvent.ACTION_DOWN,
-            rawX = 120,
+            rawX = 500,
             rawY = 690,
             huWidth = 1280,
             huHeight = 720,
@@ -2328,8 +2354,34 @@ class ExampleRobolectricTest {
         manager.injectTouchPacket(
           CarLifeTouchPacket(
             androidAction = MotionEvent.ACTION_UP,
-            rawX = 120,
+            rawX = 500,
             rawY = 690,
+            huWidth = 1280,
+            huHeight = 720,
+            synthesizeClickUp = false
+          )
+        )
+        assertEquals(2, systemBarEvents.size)
+        assertEquals(500f, systemBarEvents[0].second, 1f)
+        assertEquals(26f, systemBarEvents[0].third, 1f)
+        assertTrue(injectedTouches.isEmpty())
+
+        // 2. Pinned mode workspace touch: left panel x = 120, y = 300 goes to leftPanelView
+        manager.injectTouchPacket(
+          CarLifeTouchPacket(
+            androidAction = MotionEvent.ACTION_DOWN,
+            rawX = 120,
+            rawY = 300,
+            huWidth = 1280,
+            huHeight = 720,
+            synthesizeClickUp = false
+          )
+        )
+        manager.injectTouchPacket(
+          CarLifeTouchPacket(
+            androidAction = MotionEvent.ACTION_UP,
+            rawX = 120,
+            rawY = 300,
             huWidth = 1280,
             huHeight = 720,
             synthesizeClickUp = false
@@ -2337,34 +2389,10 @@ class ExampleRobolectricTest {
         )
         assertEquals(2, leftPanelEvents.size)
         assertEquals(120f, leftPanelEvents[0].second, 1f)
-        assertEquals(690f, leftPanelEvents[0].third, 1f)
+        assertEquals(300f, leftPanelEvents[0].third, 1f)
 
-        manager.injectTouchPacket(
-          CarLifeTouchPacket(
-            androidAction = MotionEvent.ACTION_DOWN,
-            rawX = 500,
-            rawY = 690,
-            huWidth = 1280,
-            huHeight = 720,
-            synthesizeClickUp = false
-          )
-        )
-        manager.injectTouchPacket(
-          CarLifeTouchPacket(
-            androidAction = MotionEvent.ACTION_UP,
-            rawX = 500,
-            rawY = 690,
-            huWidth = 1280,
-            huHeight = 720,
-            synthesizeClickUp = false
-          )
-        )
-        assertEquals(2, injectedTouches.size)
-        assertEquals(500f, injectedTouches[0].second, 1f)
-        assertEquals(690f, injectedTouches[0].third, 1f)
-
-        // 2. Unpinned mode while external Shizuku app is active: left edge touch (x = 120, y = 300)
-        // routes directly to the full-width 1280x720 Shizuku app instead of the hidden left sidebar
+        // 3. Unpinned mode while external Shizuku app is active: left edge touch (x = 120, y = 300)
+        // routes directly to the full-width 1280x664 Shizuku app instead of the hidden left sidebar
         leftPanelEvents.clear()
         injectedTouches.clear()
         CarLifeUiLayoutPreferences.setPinAppsWindowInCarLife(context, false)
@@ -2391,14 +2419,128 @@ class ExampleRobolectricTest {
         assertTrue(leftPanelEvents.isEmpty())
         assertEquals(2, injectedTouches.size)
         assertEquals(120f, injectedTouches[0].second, 1f)
+        assertEquals(300f, injectedTouches[0].third, 1f)
 
         manager.stopProjection()
       }
     } finally {
       CarLifeUiLayoutPreferences.clear(context)
       manager.shizukuLeftPanelViewForTesting = null
+      manager.shizukuSystemBarViewForTesting = null
       CarLifeShizukuManager.setServiceForTesting(null)
     }
+  }
+
+  @Test
+  fun `MirrorDpiPreset applies 384, 320, or 280 DPI strictly during Mirroring and MirrorFitMode syncs 16by9`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    com.example.core.projection.CarLifeUiLayoutPreferences.clear(context)
+    try {
+      val defaults = com.example.core.projection.CarLifeUiLayoutPreferences.init(context)
+      assertEquals(com.example.core.projection.MirrorDpiPreset.AUTO, defaults.mirrorDpiPreset)
+      assertEquals(com.example.core.projection.MirrorFitMode.FIT_NO_CROP, defaults.mirrorFitMode)
+      assertFalse(defaults.force16by9Format)
+      assertFalse(defaults.experimentalMirror384Dpi)
+
+      // Standard DPI in AUTO mode even during Mirroring
+      assertEquals(
+        CockpitProjectionManager.MIRROR_VIRTUAL_DISPLAY_DPI,
+        com.example.core.projection.CarLifeViewportCalculator.computeMirrorDensityDpi(
+          preset = com.example.core.projection.MirrorDpiPreset.AUTO,
+          isMirroringMode = true
+        )
+      )
+
+      // Check all custom presets apply strictly when isMirroringMode == true and restore when false
+      for ((preset, expectedDpi) in listOf(
+        com.example.core.projection.MirrorDpiPreset.DPI_384 to 384,
+        com.example.core.projection.MirrorDpiPreset.DPI_320 to 320,
+        com.example.core.projection.MirrorDpiPreset.DPI_280 to 280
+      )) {
+        com.example.core.projection.CarLifeUiLayoutPreferences.setMirrorDpiPreset(context, preset)
+        assertEquals(preset, com.example.core.projection.CarLifeUiLayoutPreferences.init(context).mirrorDpiPreset)
+        assertEquals(
+          expectedDpi,
+          com.example.core.projection.CarLifeViewportCalculator.computeMirrorDensityDpi(
+            preset = preset,
+            isMirroringMode = true
+          )
+        )
+        assertEquals(
+          CockpitProjectionManager.MIRROR_VIRTUAL_DISPLAY_DPI,
+          com.example.core.projection.CarLifeViewportCalculator.computeMirrorDensityDpi(
+            preset = preset,
+            isMirroringMode = false
+          )
+        )
+      }
+
+      // MirrorFitMode stays synchronized with force16by9Format and preserves 800x480 when OFF
+      assertEquals(
+        800 to 480,
+        com.example.core.projection.CarLifeViewportCalculator.resolveOutputDimensions(
+          width = 800,
+          height = 480,
+          force16by9Format = false
+        )
+      )
+      assertEquals(
+        800 to 448,
+        com.example.core.projection.CarLifeViewportCalculator.resolveOutputDimensions(
+          width = 800,
+          height = 480,
+          force16by9Format = true
+        )
+      )
+      com.example.core.projection.CarLifeUiLayoutPreferences.setMirrorFitMode(
+        context,
+        com.example.core.projection.MirrorFitMode.FORCE_16_BY_9
+      )
+      assertTrue(com.example.core.projection.CarLifeUiLayoutPreferences.init(context).force16by9Format)
+      com.example.core.projection.CarLifeUiLayoutPreferences.setMirrorFitMode(
+        context,
+        com.example.core.projection.MirrorFitMode.FIT_NO_CROP
+      )
+      assertFalse(com.example.core.projection.CarLifeUiLayoutPreferences.init(context).force16by9Format)
+
+      // Default landscape orientation for 1280x720 mirroring stays ON
+      com.example.core.projection.ScreenKeepAlivePreferences.clear(context)
+      assertTrue(com.example.core.projection.ScreenKeepAlivePreferences.init(context).autoRotateLeftOnUsb)
+    } finally {
+      com.example.core.projection.CarLifeUiLayoutPreferences.clear(context)
+      com.example.core.projection.ScreenKeepAlivePreferences.clear(context)
+    }
+  }
+
+  @Test
+  fun `CarLifeShizukuService density parser and restore command preserve or reset system wm density`() {
+    assertEquals(
+      450,
+      com.example.core.shizuku.CarLifeShizukuService.parseOverrideDensityDpi(
+        "Physical density: 600\nOverride density: 450"
+      )
+    )
+    assertNull(
+      com.example.core.shizuku.CarLifeShizukuService.parseOverrideDensityDpi(
+        "Physical density: 600"
+      )
+    )
+    assertArrayEquals(
+      arrayOf("wm", "density", "450"),
+      com.example.core.shizuku.CarLifeShizukuService.buildRestoreDensityCommand(450)
+    )
+    assertArrayEquals(
+      arrayOf("wm", "density", "reset"),
+      com.example.core.shizuku.CarLifeShizukuService.buildRestoreDensityCommand(null)
+    )
+  }
+
+  @Test
+  fun `EmbeddedYandexMapsController normalizes WebView User-Agent without wv token`() {
+    val rawUa = "Mozilla/5.0 (Linux; Android 16; SM-S948B Build/BP2A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/134.0.0.0 Mobile Safari/537.36"
+    val normalized = com.example.feature.cockpit.EmbeddedYandexMapsController.normalizeUserAgent(rawUa)
+    assertFalse(normalized.contains("; wv)"))
+    assertTrue(normalized.contains("Chrome/134.0.0.0"))
   }
 }
 

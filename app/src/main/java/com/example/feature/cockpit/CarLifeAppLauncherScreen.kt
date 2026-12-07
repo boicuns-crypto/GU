@@ -280,13 +280,19 @@ object CarLifeLauncherRepository {
         val (dispW, dispH) = virtualDisplayDimensionsProvider?.invoke()
             ?: (com.example.core.projection.CarLifeViewportCalculator.BASE_WIDTH_PX to
                 com.example.core.projection.CarLifeViewportCalculator.BASE_HEIGHT_PX)
-        val pinned = com.example.core.projection.CarLifeUiLayoutPreferences.config.value.pinAppsWindowInCarLife
-        return com.example.core.projection.CarLifeViewportCalculator.computeWorkspaceGeometry(
+        val layoutCfg = com.example.core.projection.CarLifeUiLayoutPreferences.config.value
+        val geometry = com.example.core.projection.CarLifeViewportCalculator.computeWorkspaceGeometry(
             totalWidthPx = dispW,
             totalHeightPx = dispH,
-            pinAppsWindowInCarLife = pinned,
-            isCarLifeContentActive = true
-        ).carLifeContainerRect
+            pinAppsWindowInCarLife = layoutCfg.pinAppsWindowInCarLife,
+            isCarLifeContentActive = true,
+            force16by9Format = layoutCfg.force16by9Format
+        )
+        return if (layoutCfg.force16by9Format) {
+            geometry.aspectFittedContentRect
+        } else {
+            geometry.carLifeContainerRect
+        }
     }
 
     fun setAppLaunchMode(mode: AppLaunchMode) {
@@ -796,7 +802,7 @@ fun CarLifeAppLauncherScreen(
                     }
 
                     // Adaptive Right Area: fits smoothly into remaining workspace without cropping
-                    Box(
+                    BoxWithConstraints(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
@@ -805,43 +811,59 @@ fun CarLifeAppLauncherScreen(
                                 top = 4.dp,
                                 end = 4.dp,
                                 bottom = 6.dp
-                            )
+                            ),
+                        contentAlignment = Alignment.Center
                     ) {
-                        if (hasEverOpenedEmbeddedMap || isEmbeddedMapVisible) {
-                            EmbeddedYandexMapsPane(
-                                isVisible = isEmbeddedMapVisible,
-                                controller = mapController,
-                                onCloseToGrid = { CockpitUiStateController.showGrid() },
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .zIndex(if (isEmbeddedMapVisible) 2f else 0f)
-                                    .alpha(if (isEmbeddedMapVisible) 1f else 0f)
+                        val contentModifier = if (layoutConfig.force16by9Format) {
+                            val availW = maxWidth.value.toInt().coerceAtLeast(1)
+                            val availH = maxHeight.value.toInt().coerceAtLeast(1)
+                            val fitted = com.example.core.projection.CarLifeViewportCalculator.computeAspectFitRectInside(
+                                container = com.example.core.projection.LayoutRectPx(0, 0, availW, availH),
+                                contentWidth = 16,
+                                contentHeight = 9
                             )
+                            Modifier.size(width = fitted.width.dp, height = fitted.height.dp)
+                        } else {
+                            Modifier.fillMaxSize()
                         }
 
-                        if (!isEmbeddedMapVisible) {
-                            InstalledAppsGridPanel(
-                                apps = filteredApps,
-                                totalAppCount = apps.size,
-                                selectedFilter = selectedFilter,
-                                isWideScreen = true,
-                                onSelectFilter = updateSelectedFilter,
-                                onRefreshApps = {
-                                    scope.launch {
-                                        CarLifeLauncherRepository.loadInstalledApps(context)
-                                    }
-                                },
-                                onLaunchApp = { app ->
-                                    CarLifeLauncherRepository.launchAppOnVirtualDisplay(
-                                        context = context,
-                                        app = app,
-                                        targetDisplayId = virtualDisplayId
-                                    )
-                                },
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .zIndex(1f)
-                            )
+                        Box(modifier = contentModifier) {
+                            if (hasEverOpenedEmbeddedMap || isEmbeddedMapVisible) {
+                                EmbeddedYandexMapsPane(
+                                    isVisible = isEmbeddedMapVisible,
+                                    controller = mapController,
+                                    onCloseToGrid = { CockpitUiStateController.showGrid() },
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .zIndex(if (isEmbeddedMapVisible) 2f else 0f)
+                                        .alpha(if (isEmbeddedMapVisible) 1f else 0f)
+                                )
+                            }
+
+                            if (!isEmbeddedMapVisible) {
+                                InstalledAppsGridPanel(
+                                    apps = filteredApps,
+                                    totalAppCount = apps.size,
+                                    selectedFilter = selectedFilter,
+                                    isWideScreen = true,
+                                    onSelectFilter = updateSelectedFilter,
+                                    onRefreshApps = {
+                                        scope.launch {
+                                            CarLifeLauncherRepository.loadInstalledApps(context)
+                                        }
+                                    },
+                                    onLaunchApp = { app ->
+                                        CarLifeLauncherRepository.launchAppOnVirtualDisplay(
+                                            context = context,
+                                            app = app,
+                                            targetDisplayId = virtualDisplayId
+                                        )
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .zIndex(1f)
+                                )
+                            }
                         }
                     }
                 }
@@ -868,46 +890,62 @@ fun CarLifeAppLauncherScreen(
                         )
                     }
 
-                    Box(
+                    BoxWithConstraints(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .weight(1f)
+                            .weight(1f),
+                        contentAlignment = Alignment.Center
                     ) {
-                        if (hasEverOpenedEmbeddedMap || isEmbeddedMapVisible) {
-                            EmbeddedYandexMapsPane(
-                                isVisible = isEmbeddedMapVisible,
-                                controller = mapController,
-                                onCloseToGrid = { CockpitUiStateController.showGrid() },
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .zIndex(if (isEmbeddedMapVisible) 2f else 0f)
-                                    .alpha(if (isEmbeddedMapVisible) 1f else 0f)
+                        val compactContentModifier = if (layoutConfig.force16by9Format) {
+                            val availW = maxWidth.value.toInt().coerceAtLeast(1)
+                            val availH = maxHeight.value.toInt().coerceAtLeast(1)
+                            val fitted = com.example.core.projection.CarLifeViewportCalculator.computeAspectFitRectInside(
+                                container = com.example.core.projection.LayoutRectPx(0, 0, availW, availH),
+                                contentWidth = 16,
+                                contentHeight = 9
                             )
+                            Modifier.size(width = fitted.width.dp, height = fitted.height.dp)
+                        } else {
+                            Modifier.fillMaxSize()
                         }
 
-                        if (!isEmbeddedMapVisible) {
-                            InstalledAppsGridPanel(
-                                apps = filteredApps,
-                                totalAppCount = apps.size,
-                                selectedFilter = selectedFilter,
-                                isWideScreen = false,
-                                onSelectFilter = updateSelectedFilter,
-                                onRefreshApps = {
-                                    scope.launch {
-                                        CarLifeLauncherRepository.loadInstalledApps(context)
-                                    }
-                                },
-                                onLaunchApp = { app ->
-                                    CarLifeLauncherRepository.launchAppOnVirtualDisplay(
-                                        context = context,
-                                        app = app,
-                                        targetDisplayId = virtualDisplayId
-                                    )
-                                },
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .zIndex(1f)
-                            )
+                        Box(modifier = compactContentModifier) {
+                            if (hasEverOpenedEmbeddedMap || isEmbeddedMapVisible) {
+                                EmbeddedYandexMapsPane(
+                                    isVisible = isEmbeddedMapVisible,
+                                    controller = mapController,
+                                    onCloseToGrid = { CockpitUiStateController.showGrid() },
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .zIndex(if (isEmbeddedMapVisible) 2f else 0f)
+                                        .alpha(if (isEmbeddedMapVisible) 1f else 0f)
+                                )
+                            }
+
+                            if (!isEmbeddedMapVisible) {
+                                InstalledAppsGridPanel(
+                                    apps = filteredApps,
+                                    totalAppCount = apps.size,
+                                    selectedFilter = selectedFilter,
+                                    isWideScreen = false,
+                                    onSelectFilter = updateSelectedFilter,
+                                    onRefreshApps = {
+                                        scope.launch {
+                                            CarLifeLauncherRepository.loadInstalledApps(context)
+                                        }
+                                    },
+                                    onLaunchApp = { app ->
+                                        CarLifeLauncherRepository.launchAppOnVirtualDisplay(
+                                            context = context,
+                                            app = app,
+                                            targetDisplayId = virtualDisplayId
+                                        )
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .zIndex(1f)
+                                )
+                            }
                         }
                     }
                 }

@@ -33,6 +33,8 @@ import com.example.core.config.AppEditionConfig
 import com.example.core.input.TouchSettingsPreferences
 import com.example.core.projection.AppMode
 import com.example.core.projection.AppModePreferences
+import com.example.core.projection.CarLifeUiLayoutPreferences
+import com.example.core.projection.CarLifeViewportCalculator
 import com.example.core.projection.CockpitProjectionManager
 import com.example.core.projection.MediaProjectionTokenStore
 import com.example.core.projection.ProjectionPipelineStats
@@ -914,10 +916,11 @@ class BridgeForegroundService : Service() {
         createNotificationChannel()
         acquireWakeLock()
 
-        // Restore persisted AppMode, ThemeMode, Touch Sensitivity, and Screen Keep-Alive before initializing engines
+        // Restore persisted AppMode, ThemeMode, Touch Sensitivity, Screen Keep-Alive, and UI Layout before initializing engines
         ThemePreferences.init(applicationContext)
         TouchSettingsPreferences.init(applicationContext)
         ScreenKeepAlivePreferences.init(applicationContext)
+        CarLifeUiLayoutPreferences.init(applicationContext)
         BridgeTelemetryBus.restoreSavedAppMode(applicationContext)
         // Default Jetta VS7 Mode 1: AOA 20B (8B AOA [00 00 00 02][len+12] + 12B video header [len][ts][00 02 00 01])
         val initialRuntime = BridgeTelemetryBus.runtimeState.value
@@ -938,9 +941,10 @@ class BridgeForegroundService : Service() {
             CarLifeShizukuManager.init(applicationContext)
             val shizukuSnap = CarLifeShizukuManager.refreshStatus(applicationContext)
             val cfg = ScreenKeepAlivePreferences.config.value
+            val layoutCfg = CarLifeUiLayoutPreferences.config.value
             if (activeAppMode == AppMode.SHIZUKU_COCKPIT ||
                 (activeAppMode == AppMode.MIRRORING &&
-                    cfg.fillCameraCutoutOnUsb &&
+                    (cfg.fillCameraCutoutOnUsb || layoutCfg.mirrorDpiPreset.overrideDpi != null) &&
                     shizukuSnap.isBinderAlive &&
                     shizukuSnap.hasPermission)
             ) {
@@ -1562,8 +1566,9 @@ class BridgeForegroundService : Service() {
                 if (!AppEditionConfig.isMirrorOnly) {
                     val shizukuSnap = CarLifeShizukuManager.refreshStatus(applicationContext)
                     val keepAliveCfg = ScreenKeepAlivePreferences.config.value
+                    val layoutCfg = CarLifeUiLayoutPreferences.config.value
                     val needShizukuForMirroring = mode == AppMode.MIRRORING &&
-                        keepAliveCfg.fillCameraCutoutOnUsb &&
+                        (keepAliveCfg.fillCameraCutoutOnUsb || layoutCfg.mirrorDpiPreset.overrideDpi != null) &&
                         shizukuSnap.isBinderAlive &&
                         shizukuSnap.hasPermission
                     if (mode == AppMode.SHIZUKU_COCKPIT || needShizukuForMirroring) {
@@ -1575,6 +1580,9 @@ class BridgeForegroundService : Service() {
                     if (mode != AppMode.MIRRORING) {
                         if (CarLifeShizukuManager.noCutoutOverlayEnabledByBridge) {
                             CarLifeShizukuManager.setNoCutoutOverlayEnabledAsync(false)
+                        }
+                        if (CarLifeShizukuManager.mirrorDensityOverrideAppliedByBridge) {
+                            CarLifeShizukuManager.setMirrorDensityOverrideEnabledAsync(false)
                         }
                     }
                 }
@@ -1637,6 +1645,7 @@ class BridgeForegroundService : Service() {
 
             ACTION_STOP_PROJECTION -> {
                 setVideoStreamingReady(false)
+                CarLifeShizukuManager.setMirrorDensityOverrideEnabledAsync(false)
                 serviceScope.launch {
                     audioCaptureManager.stopCapture(
                         sendMediaStop = usbTransport.state.value is UsbTransportState.Connected
@@ -1811,7 +1820,25 @@ class BridgeForegroundService : Service() {
 
             ACTION_UPDATE_SCREEN_KEEP_ALIVE -> {
                 ScreenKeepAlivePreferences.init(applicationContext)
+                CarLifeUiLayoutPreferences.init(applicationContext)
                 syncScreenKeepAliveState(force = true)
+                if (::projectionManager.isInitialized && projectionManager.stats.value.isRunning) {
+                    val wasReady = isVideoChannelReadyForStreaming
+                    serviceScope.launch {
+                        projectionManager.ensureProjectionStarted(
+                            width = activeWidth,
+                            height = activeHeight,
+                            frameRate = activeFps,
+                            bitRate = activeBitrateBps,
+                            sourceMode = activeVideoSourceMode,
+                            targetAppMode = activeAppMode
+                        )
+                        projectionManager.recalculatePhysicalScreenBounds(requestSyncOnChange = wasReady)
+                        if (wasReady && usbTransport.state.value is UsbTransportState.Connected) {
+                            projectionManager.requestInstantIdrKeyFrame()
+                        }
+                    }
+                }
             }
 
             ACTION_DISCONNECT_STOP -> {
@@ -1823,6 +1850,7 @@ class BridgeForegroundService : Service() {
                 }
                 serviceScope.launch {
                     runCatching { CarLifeShizukuManager.setNoCutoutOverlayEnabled(false) }
+                    runCatching { CarLifeShizukuManager.setMirrorDensityOverrideEnabled(false) }
                     audioCaptureManager.stopCapture(
                         sendMediaStop = usbTransport.state.value is UsbTransportState.Connected
                     )
@@ -1848,6 +1876,7 @@ class BridgeForegroundService : Service() {
             ?: (::usbTransport.isInitialized && usbTransport.state.value is UsbTransportState.Connected)
         val mirroringMode = activeAppMode == AppMode.MIRRORING
         val cfg = ScreenKeepAlivePreferences.config.value
+        val layoutCfg = CarLifeUiLayoutPreferences.config.value
         val isStreamingOrProjecting = isVideoChannelReadyForStreaming ||
             (::projectionManager.isInitialized && projectionManager.stats.value.isRunning)
 
@@ -1860,7 +1889,14 @@ class BridgeForegroundService : Service() {
             isMirroringMode = mirroringMode,
             isShizukuReady = isShizukuReady
         )
-        if (shouldApplyShizukuCutout && CarLifeShizukuManager.userService == null) {
+        val targetMirrorDpiOverride = if (mirroringMode && isStreamingOrProjecting) {
+            layoutCfg.mirrorDpiPreset.overrideDpi
+        } else {
+            null
+        }
+        if ((shouldApplyShizukuCutout || (targetMirrorDpiOverride != null && isShizukuReady)) &&
+            CarLifeShizukuManager.userService == null
+        ) {
             CarLifeShizukuManager.bindUserServiceIfReady(applicationContext)
         }
 
@@ -1870,6 +1906,17 @@ class BridgeForegroundService : Service() {
             }
         } else if (CarLifeShizukuManager.noCutoutOverlayEnabledByBridge) {
             CarLifeShizukuManager.setNoCutoutOverlayEnabledAsync(false)
+        }
+
+        if (targetMirrorDpiOverride != null && isShizukuReady) {
+            if (CarLifeShizukuManager.userService != null) {
+                CarLifeShizukuManager.setMirrorDensityOverrideEnabledAsync(
+                    enabled = true,
+                    targetDpi = targetMirrorDpiOverride
+                )
+            }
+        } else if (CarLifeShizukuManager.mirrorDensityOverrideAppliedByBridge) {
+            CarLifeShizukuManager.setMirrorDensityOverrideEnabledAsync(false)
         }
 
         val currentTuple = Triple(true, usbConnected, mirroringMode)
@@ -1918,6 +1965,7 @@ class BridgeForegroundService : Service() {
             )
         }
         runCatching { CarLifeShizukuManager.setNoCutoutOverlayEnabled(false) }
+        runCatching { CarLifeShizukuManager.setMirrorDensityOverrideEnabled(false) }
         if (!AppEditionConfig.isMirrorOnly) {
             runCatching { CarLifeShizukuManager.unbindUserService(applicationContext) }
         }
