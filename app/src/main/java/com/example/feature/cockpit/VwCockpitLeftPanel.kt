@@ -9,6 +9,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -16,11 +17,14 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Card
@@ -40,7 +44,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -50,12 +53,12 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.theme.CockpitIcons
 import com.example.ui.theme.ThemeMode
 import com.example.ui.theme.ThemePreferences
-import com.example.ui.theme.tabular
 import com.example.ui.theme.vwColors
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -85,10 +88,8 @@ fun computeVwLeftPanelWidthPx(displayWidthPx: Int): Int = when {
  * 2. Cockpit + Shizuku mode (rendered inside `Presentation` on Launcher Grid AND inside
  *    `ShizukuLeftPanelOverlay` floating on `x = 0..panelWidth` above Yandex Navigator / 2GIS).
  *
- * Top-to-bottom layout:
- * 1. Large `tnum` clock + `JETTA Connect` badge + compact Day/Night theme toggle button.
- * 2. Navigation keys: «Домой», «Назад», «Карта».
- * 3. Bottom: Compact VW MIB3 Music Player widget (`⏮`, `⏯`, `⏭`).
+ * Adapts smoothly to both `1280×720` Head Unit height and compact phone landscape / `800×480` heights
+ * without text ellipsis on «Домой» / «Назад» or media button overlaps.
  */
 @Composable
 fun VwCockpitLeftPanel(
@@ -135,147 +136,175 @@ fun VwCockpitLeftPanel(
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         border = BorderStroke(1.dp, colorScheme.outline)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 12.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.SpaceBetween
-        ) {
-            // 1. Top block: Crisp tabular clock + Day/Night button, with JETTA Connect badge underneath
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = currentTime,
-                        style = MaterialTheme.typography.displaySmall.copy(
-                            fontSize = 36.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            fontFeatureSettings = "tnum"
-                        ),
-                        color = colorScheme.onSurface,
-                        modifier = Modifier.testTag("dock_clock_text")
-                    )
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val isCompactHeight = maxHeight < 520.dp
+            val isVeryCompactHeight = maxHeight < 410.dp
+            val isNarrowPanel = panelWidthDp < 225
+            val outerPadH = if (isNarrowPanel) 6.dp else 10.dp
+            val outerPadV = if (isCompactHeight) 8.dp else 12.dp
+            val blockGap = if (isCompactHeight) 6.dp else 8.dp
+            val clockSize = when {
+                isVeryCompactHeight -> 24.sp
+                isCompactHeight -> 28.sp
+                else -> 34.sp
+            }
+            val themeBtnSize = if (isCompactHeight) 40.dp else 48.dp
+            val navKeyHeight = if (isCompactHeight) 42.dp else 48.dp
 
-                    // Compact Day/Night theme switcher (48.dp touch target for easy driving tap)
-                    IconButton(
-                        onClick = {
-                            val nextMode = if (vw.isDark) ThemeMode.LIGHT else ThemeMode.DARK
-                            ThemePreferences.setThemeMode(nextMode, context)
-                        },
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(colorScheme.surfaceVariant)
-                            .border(1.dp, colorScheme.outline, RoundedCornerShape(10.dp))
-                            .testTag("dock_theme_toggle_button")
-                    ) {
-                        Icon(
-                            imageVector = if (vw.isDark) CockpitIcons.LightMode else CockpitIcons.DarkMode,
-                            contentDescription = if (vw.isDark) "Переключить на дневную тему" else "Переключить на ночную тему",
-                            tint = colorScheme.primary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
-
-                Surface(
-                    modifier = Modifier.testTag("dock_brand_badge"),
-                    color = colorScheme.surfaceVariant,
-                    shape = RoundedCornerShape(8.dp),
-                    border = BorderStroke(1.dp, colorScheme.outline)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (virtualDisplayId != Display.DEFAULT_DISPLAY) {
-                                        vw.statusActiveDot
-                                    } else {
-                                        vw.accentBlue
-                                    }
-                                )
-                        )
-                        Text(
-                            text = "JETTA Connect",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 0.6.sp
-                            ),
-                            color = colorScheme.primary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-
-                // Thin VW Electric Blue accent line
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(2.dp)
-                        .background(
-                            Brush.horizontalGradient(
-                                colors = listOf(
-                                    vw.accentBlue,
-                                    vw.accentBlue.copy(alpha = 0.14f)
-                                )
-                            )
-                        )
-                )
-
-                // 2. Navigation Keys: «Домой», «Назад», «Карта»
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = maxHeight)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = outerPadH, vertical = outerPadV),
+                verticalArrangement = Arrangement.SpaceBetween
+            ) {
+                // 1. Top block: Crisp tabular clock + Day/Night button, with JETTA Connect badge underneath
+                Column(verticalArrangement = Arrangement.spacedBy(blockGap)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        VwDockNavKey(
-                            label = "Домой",
-                            icon = CockpitIcons.Home,
-                            active = !isMapActive,
-                            testTag = "dock_home_button",
-                            onClick = onHomeClick,
-                            modifier = Modifier.weight(1f)
+                        Text(
+                            text = currentTime,
+                            style = MaterialTheme.typography.displaySmall.copy(
+                                fontSize = clockSize,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFeatureSettings = "tnum"
+                            ),
+                            color = colorScheme.onSurface,
+                            modifier = Modifier.testTag("dock_clock_text")
                         )
-                        VwDockNavKey(
-                            label = "Назад",
-                            icon = CockpitIcons.ArrowBack,
-                            active = false,
-                            testTag = "dock_back_button",
-                            onClick = onBackClick,
-                            modifier = Modifier.weight(1f)
-                        )
+
+                        IconButton(
+                            onClick = {
+                                val nextMode = if (vw.isDark) ThemeMode.LIGHT else ThemeMode.DARK
+                                ThemePreferences.setThemeMode(nextMode, context)
+                            },
+                            modifier = Modifier
+                                .size(themeBtnSize)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(colorScheme.surfaceVariant)
+                                .border(1.dp, colorScheme.outline, RoundedCornerShape(10.dp))
+                                .testTag("dock_theme_toggle_button")
+                        ) {
+                            Icon(
+                                imageVector = if (vw.isDark) CockpitIcons.LightMode else CockpitIcons.DarkMode,
+                                contentDescription = if (vw.isDark) "Переключить на дневную тему" else "Переключить на ночную тему",
+                                tint = colorScheme.primary,
+                                modifier = Modifier.size(if (isCompactHeight) 18.dp else 20.dp)
+                            )
+                        }
                     }
 
-                    VwDockNavKey(
-                        label = if (isMapActive) "Карта • Активна" else "Карта",
-                        icon = CockpitIcons.Map,
-                        active = isMapActive,
-                        testTag = "dock_map_button",
-                        onClick = onMapClick,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            }
+                    Surface(
+                        modifier = Modifier.testTag("dock_brand_badge"),
+                        color = colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, colorScheme.outline)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (virtualDisplayId != Display.DEFAULT_DISPLAY) {
+                                            vw.statusActiveDot
+                                        } else {
+                                            vw.accentBlue
+                                        }
+                                    )
+                            )
+                            Text(
+                                text = "JETTA Connect",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 0.5.sp
+                                ),
+                                color = colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
 
-            // 3. Bottom block: Compact VW MIB3 Music Player Widget
-            VwCompactMediaPlayerWidget(
-                mediaState = mediaState,
-                onPlayPause = onPlayPause,
-                onNextTrack = onNextTrack,
-                onPreviousTrack = onPreviousTrack,
-                onRequestNotificationAccess = onRequestNotificationAccess,
-                showGrantAccessCta = !isFloatingOverlay && !mediaState.hasNotificationAccess
-            )
+                    // Thin VW Electric Blue accent line
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(2.dp)
+                            .background(
+                                Brush.horizontalGradient(
+                                    colors = listOf(
+                                        vw.accentBlue,
+                                        vw.accentBlue.copy(alpha = 0.14f)
+                                    )
+                                )
+                            )
+                    )
+
+                    // 2. Navigation Keys: «Домой», «Назад», «Карта»
+                    Column(verticalArrangement = Arrangement.spacedBy(blockGap)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(if (isNarrowPanel) 4.dp else 6.dp)
+                        ) {
+                            VwDockNavKey(
+                                label = "Домой",
+                                icon = CockpitIcons.Home,
+                                active = !isMapActive,
+                                testTag = "dock_home_button",
+                                onClick = onHomeClick,
+                                compact = true,
+                                extraNarrow = isNarrowPanel,
+                                keyHeight = navKeyHeight,
+                                modifier = Modifier.weight(1f)
+                            )
+                            VwDockNavKey(
+                                label = "Назад",
+                                icon = CockpitIcons.ArrowBack,
+                                active = false,
+                                testTag = "dock_back_button",
+                                onClick = onBackClick,
+                                compact = true,
+                                extraNarrow = isNarrowPanel,
+                                keyHeight = navKeyHeight,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        VwDockNavKey(
+                            label = if (isMapActive) "Карта • Активна" else "Карта",
+                            icon = CockpitIcons.Map,
+                            active = isMapActive,
+                            testTag = "dock_map_button",
+                            onClick = onMapClick,
+                            compact = false,
+                            keyHeight = navKeyHeight,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(blockGap))
+
+                // 3. Bottom block: Compact VW MIB3 Music Player Widget (never collides with top block)
+                VwCompactMediaPlayerWidget(
+                    mediaState = mediaState,
+                    onPlayPause = onPlayPause,
+                    onNextTrack = onNextTrack,
+                    onPreviousTrack = onPreviousTrack,
+                    onRequestNotificationAccess = onRequestNotificationAccess,
+                    showGrantAccessCta = !isFloatingOverlay && !mediaState.hasNotificationAccess,
+                    compact = isCompactHeight
+                )
+            }
         }
     }
 }
@@ -287,16 +316,39 @@ internal fun VwDockNavKey(
     active: Boolean,
     testTag: String,
     onClick: () -> Unit,
+    compact: Boolean = false,
+    extraNarrow: Boolean = false,
+    keyHeight: Dp = 48.dp,
     modifier: Modifier = Modifier
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val containerColor = if (active) colorScheme.primary else colorScheme.surfaceVariant
     val contentColor = if (active) colorScheme.onPrimary else colorScheme.onSurface
     val borderColor = if (active) colorScheme.primary else colorScheme.outline
+    val innerPadH = when {
+        extraNarrow -> 2.dp
+        compact -> 4.dp
+        else -> 8.dp
+    }
+    val iconSize = when {
+        extraNarrow -> 13.dp
+        compact -> 15.dp
+        else -> 18.dp
+    }
+    val iconGap = when {
+        extraNarrow -> 2.dp
+        compact -> 4.dp
+        else -> 6.dp
+    }
+    val textSize = when {
+        extraNarrow -> 11.sp
+        compact -> 12.sp
+        else -> 13.5.sp
+    }
 
     Surface(
         modifier = modifier
-            .height(48.dp)
+            .height(keyHeight)
             .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
             .testTag(testTag),
@@ -307,7 +359,7 @@ internal fun VwDockNavKey(
         Row(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 8.dp),
+                .padding(horizontal = innerPadH),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center
         ) {
@@ -315,17 +367,20 @@ internal fun VwDockNavKey(
                 imageVector = icon,
                 contentDescription = label,
                 tint = contentColor,
-                modifier = Modifier.size(18.dp)
+                modifier = Modifier.size(iconSize)
             )
-            Spacer(modifier = Modifier.width(6.dp))
+            Spacer(modifier = Modifier.width(iconGap))
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelLarge.copy(
                     fontFamily = FontFamily.SansSerif,
+                    fontSize = textSize,
+                    letterSpacing = if (extraNarrow) (-0.2).sp else 0.sp,
                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
                 ),
                 color = contentColor,
                 maxLines = 1,
+                softWrap = false,
                 overflow = TextOverflow.Ellipsis
             )
         }
@@ -334,7 +389,7 @@ internal fun VwDockNavKey(
 
 /**
  * Compact VW MIB3 Music Player widget with album cover / music note, marquee track title & artist,
- * and three large driving-safe transport buttons (`⏮`, `⏯`, `⏭`).
+ * and three driving-safe transport buttons (`⏮`, `⏯`, `⏭`) that stay cleanly separated from metadata.
  */
 @Composable
 fun VwCompactMediaPlayerWidget(
@@ -344,10 +399,14 @@ fun VwCompactMediaPlayerWidget(
     onPreviousTrack: () -> Unit,
     onRequestNotificationAccess: () -> Unit = {},
     showGrantAccessCta: Boolean = false,
+    compact: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val vw = MaterialTheme.vwColors
+    val coverSize = if (compact) 36.dp else 42.dp
+    val sideBtnSize = if (compact) 42.dp else 48.dp
+    val playBtnSize = if (compact) 46.dp else 52.dp
 
     Surface(
         modifier = modifier
@@ -369,8 +428,8 @@ fun VwCompactMediaPlayerWidget(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                    .padding(horizontal = if (compact) 8.dp else 10.dp, vertical = if (compact) 8.dp else 10.dp),
+                verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -380,7 +439,7 @@ fun VwCompactMediaPlayerWidget(
                     // Mini album art or Music Note fallback
                     Box(
                         modifier = Modifier
-                            .size(42.dp)
+                            .size(coverSize)
                             .clip(RoundedCornerShape(8.dp))
                             .background(colorScheme.surface)
                             .border(1.dp, colorScheme.outline, RoundedCornerShape(8.dp)),
@@ -399,7 +458,7 @@ fun VwCompactMediaPlayerWidget(
                                 imageVector = CockpitIcons.MusicNote,
                                 contentDescription = "Медиаплеер",
                                 tint = colorScheme.primary,
-                                modifier = Modifier.size(22.dp)
+                                modifier = Modifier.size(if (compact) 18.dp else 22.dp)
                             )
                         }
                     }
@@ -416,7 +475,8 @@ fun VwCompactMediaPlayerWidget(
                             text = mediaState.title,
                             style = MaterialTheme.typography.titleSmall.copy(
                                 fontFamily = FontFamily.SansSerif,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = if (compact) 12.5.sp else 14.sp
                             ),
                             color = colorScheme.onSurface,
                             maxLines = 1,
@@ -456,60 +516,66 @@ fun VwCompactMediaPlayerWidget(
                     }
                 }
 
-                // 3 large driving-safe transport buttons (>= 48.dp touch target)
+                // 3 non-overlapping circular transport buttons strictly aligned inside card width
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(
+                    Surface(
                         onClick = onPreviousTrack,
                         modifier = Modifier
-                            .size(50.dp)
-                            .clip(CircleShape)
-                            .background(colorScheme.surface)
-                            .border(1.dp, colorScheme.outline, CircleShape)
-                            .testTag("media_prev_button")
+                            .size(sideBtnSize)
+                            .testTag("media_prev_button"),
+                        shape = CircleShape,
+                        color = colorScheme.surface,
+                        border = BorderStroke(1.dp, colorScheme.outline)
                     ) {
-                        Icon(
-                            imageVector = CockpitIcons.SkipPrevious,
-                            contentDescription = "Предыдущий трек",
-                            tint = colorScheme.onSurface,
-                            modifier = Modifier.size(22.dp)
-                        )
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = CockpitIcons.SkipPrevious,
+                                contentDescription = "Предыдущий трек",
+                                tint = colorScheme.onSurface,
+                                modifier = Modifier.size(if (compact) 18.dp else 22.dp)
+                            )
+                        }
                     }
 
-                    IconButton(
+                    Surface(
                         onClick = onPlayPause,
                         modifier = Modifier
-                            .size(54.dp)
-                            .clip(CircleShape)
-                            .background(colorScheme.primary)
-                            .testTag("media_play_pause_button")
+                            .size(playBtnSize)
+                            .testTag("media_play_pause_button"),
+                        shape = CircleShape,
+                        color = colorScheme.primary
                     ) {
-                        Icon(
-                            imageVector = if (mediaState.isPlaying) CockpitIcons.Pause else Icons.Default.PlayArrow,
-                            contentDescription = "Воспроизвести или пауза",
-                            tint = colorScheme.onPrimary,
-                            modifier = Modifier.size(28.dp)
-                        )
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (mediaState.isPlaying) CockpitIcons.Pause else Icons.Default.PlayArrow,
+                                contentDescription = "Воспроизвести или пауза",
+                                tint = colorScheme.onPrimary,
+                                modifier = Modifier.size(if (compact) 22.dp else 26.dp)
+                            )
+                        }
                     }
 
-                    IconButton(
+                    Surface(
                         onClick = onNextTrack,
                         modifier = Modifier
-                            .size(50.dp)
-                            .clip(CircleShape)
-                            .background(colorScheme.surface)
-                            .border(1.dp, colorScheme.outline, CircleShape)
-                            .testTag("media_next_button")
+                            .size(sideBtnSize)
+                            .testTag("media_next_button"),
+                        shape = CircleShape,
+                        color = colorScheme.surface,
+                        border = BorderStroke(1.dp, colorScheme.outline)
                     ) {
-                        Icon(
-                            imageVector = CockpitIcons.SkipNext,
-                            contentDescription = "Следующий трек",
-                            tint = colorScheme.onSurface,
-                            modifier = Modifier.size(22.dp)
-                        )
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = CockpitIcons.SkipNext,
+                                contentDescription = "Следующий трек",
+                                tint = colorScheme.onSurface,
+                                modifier = Modifier.size(if (compact) 18.dp else 22.dp)
+                            )
+                        }
                     }
                 }
             }

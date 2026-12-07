@@ -409,14 +409,11 @@ class CockpitProjectionManager(
     private var virtualDisplayFlags: Int = 0
     private var cockpitPresentation: CockpitPresentation? = null
     private var shizukuLeftPanelOverlay: ShizukuLeftPanelOverlay? = null
-    private var shizukuSystemBarOverlay: ShizukuSystemBarOverlay? = null
     @Volatile
     internal var isShizukuLauncherGridVisible: Boolean = true
     private var shizukuTouchDownTarget: ShizukuTouchTarget = ShizukuTouchTarget.NONE
     @Volatile
     internal var shizukuLeftPanelViewForTesting: android.view.View? = null
-    @Volatile
-    internal var shizukuSystemBarViewForTesting: android.view.View? = null
     private var encoderDrainJob: Job? = null
     private var canvasFeederJob: Job? = null
 
@@ -599,32 +596,6 @@ class CockpitProjectionManager(
             isCarLifeContentActive = true
         )
 
-        val sysBar = shizukuSystemBarOverlay ?: ShizukuSystemBarOverlay(
-            appContext = appContext,
-            onMicClick = {
-                com.example.ui.components.launchSystemVoiceAssistant(appContext)
-            },
-            onRecentsClick = {
-                val vdId = virtualDisplay?.display?.displayId ?: _stats.value.virtualDisplayId
-                if (!CarLifeShizukuManager.sendKeyEvent(KeyEvent.KEYCODE_APP_SWITCH, vdId)) {
-                    mainHandler.post { showShizukuLauncherGrid() }
-                }
-            },
-            onHomeClick = {
-                mainHandler.post { showShizukuLauncherGrid() }
-            },
-            onBackClick = {
-                val vdId = virtualDisplay?.display?.displayId ?: _stats.value.virtualDisplayId
-                CarLifeShizukuManager.sendKeyEventAsync(KeyEvent.KEYCODE_BACK, vdId)
-            }
-        ).also { shizukuSystemBarOverlay = it }
-        sysBar.show(
-            display = display,
-            displayWidthPx = widthPx,
-            displayHeightPx = heightPx,
-            barHeightPx = geometry.controlBarRect.height
-        )
-
         if (geometry.isAppsPanelVisible && geometry.appsPanelRect.width > 0) {
             val overlay = shizukuLeftPanelOverlay ?: ShizukuLeftPanelOverlay(
                 appContext = appContext,
@@ -666,7 +637,6 @@ class CockpitProjectionManager(
 
     private fun showShizukuLauncherGrid() {
         shizukuLeftPanelOverlay?.dismiss()
-        shizukuSystemBarOverlay?.dismiss()
         isShizukuLauncherGridVisible = true
         CockpitUiStateController.showGrid()
         runCatching { cockpitPresentation?.show() }
@@ -681,7 +651,6 @@ class CockpitProjectionManager(
         if (!launchedNative) {
             mainHandler.post {
                 shizukuLeftPanelOverlay?.dismiss()
-                shizukuSystemBarOverlay?.dismiss()
                 isShizukuLauncherGridVisible = true
                 CockpitUiStateController.showMap()
                 runCatching { cockpitPresentation?.show() }
@@ -1257,7 +1226,6 @@ class CockpitProjectionManager(
                             )
                             withContext(Dispatchers.Main.immediate) {
                                 shizukuLeftPanelOverlay?.dismiss()
-                                shizukuSystemBarOverlay?.dismiss()
                                 isShizukuLauncherGridVisible = true
                                 cockpitPresentation = presentation
                                 presentation.window?.decorView?.postInvalidate()
@@ -2285,8 +2253,6 @@ class CockpitProjectionManager(
                 val hitTarget = when {
                     isShizukuLauncherGridVisible && cockpitPresentation?.isShowing == true ->
                         ShizukuTouchTarget.PRESENTATION
-                    scaledY >= geometry.controlBarRect.top.toFloat() ->
-                        ShizukuTouchTarget.SYSTEM_BAR_OVERLAY
                     geometry.isAppsPanelVisible && scaledX < geometry.appsPanelRect.right.toFloat() ->
                         ShizukuTouchTarget.LEFT_PANEL_OVERLAY
                     else ->
@@ -2321,18 +2287,12 @@ class CockpitProjectionManager(
                 }
 
                 // Smart touch routing for SHIZUKU_COCKPIT:
-                // 1) Presentation showing -> full 1280x720 decorView (includes fixed 4-button bar)
-                // 2) System bar strip -> ShizukuSystemBarOverlay with local Y coordinate
-                // 3) Pinned left apps panel (only when visible) -> ShizukuLeftPanelOverlay
-                // 4) Remaining CarLife container -> Shizuku injectTouch -> VirtualDisplay
+                // 1) Presentation showing -> full 1280x720 decorView
+                // 2) Pinned left apps panel (only when visible) -> ShizukuLeftPanelOverlay
+                // 3) Remaining CarLife container -> Shizuku injectTouch -> VirtualDisplay
                 val (directPanelView, localX, localY) = when (activeTarget) {
                     ShizukuTouchTarget.PRESENTATION ->
                         Triple(cockpitPresentation?.window?.decorView, scaledX, scaledY)
-                    ShizukuTouchTarget.SYSTEM_BAR_OVERLAY -> {
-                        val barView = shizukuSystemBarViewForTesting ?: shizukuSystemBarOverlay?.rootView
-                        val barLocalY = (scaledY - geometry.controlBarRect.top.toFloat()).coerceAtLeast(0f)
-                        Triple(barView, scaledX, barLocalY)
-                    }
                     ShizukuTouchTarget.LEFT_PANEL_OVERLAY -> {
                         val panelView = shizukuLeftPanelViewForTesting
                             ?: shizukuLeftPanelOverlay?.rootView
@@ -2792,19 +2752,15 @@ class CockpitProjectionManager(
     private fun dismissPresentationSafely() {
         val existingOverlay = shizukuLeftPanelOverlay
         shizukuLeftPanelOverlay = null
-        val existingSysBar = shizukuSystemBarOverlay
-        shizukuSystemBarOverlay = null
         isShizukuLauncherGridVisible = true
         val existing = cockpitPresentation
         cockpitPresentation = null
         if (Looper.myLooper() == Looper.getMainLooper()) {
             runCatching { existingOverlay?.dismiss() }
-            runCatching { existingSysBar?.dismiss() }
             runCatching { existing?.dismiss() }
         } else {
             mainHandler.post {
                 runCatching { existingOverlay?.dismiss() }
-                runCatching { existingSysBar?.dismiss() }
                 runCatching { existing?.dismiss() }
             }
         }
@@ -3586,93 +3542,46 @@ private fun ProjectedCarLifeLauncherContainer(
         label = "pulse_alpha"
     )
 
-    val barHeightDp = CarLifeViewportCalculator.computeControlBarHeightPx(
-        stats.height.coerceAtLeast(CarLifeViewportCalculator.BASE_HEIGHT_PX)
-    ).dp
-
     Box(modifier = Modifier.fillMaxSize()) {
-        androidx.compose.foundation.layout.Column(modifier = Modifier.fillMaxSize()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-            ) {
-                CarLifeAppLauncherScreen(
-                    virtualDisplayId = virtualDisplayId,
-                    mediaState = media,
-                    onPlayPause = { MediaPlayerController.playPause() },
-                    onNextTrack = { MediaPlayerController.next() },
-                    onPreviousTrack = { MediaPlayerController.previous() },
-                    onRequestNotificationAccess = {},
-                    isShizukuMode = stats.appMode == AppMode.SHIZUKU_COCKPIT,
-                    onHomePressed = {
+        CarLifeAppLauncherScreen(
+            virtualDisplayId = virtualDisplayId,
+            mediaState = media,
+            onPlayPause = { MediaPlayerController.playPause() },
+            onNextTrack = { MediaPlayerController.next() },
+            onPreviousTrack = { MediaPlayerController.previous() },
+            onRequestNotificationAccess = {},
+            isShizukuMode = stats.appMode == AppMode.SHIZUKU_COCKPIT,
+            onHomePressed = {
+                CockpitUiStateController.showGrid()
+                if (stats.appMode == AppMode.SHIZUKU_COCKPIT) {
+                    CarLifeShizukuManager.sendKeyEventAsync(KeyEvent.KEYCODE_HOME, virtualDisplayId)
+                }
+                onBringLauncherToFront()
+            },
+            onBackPressed = {
+                when (stats.appMode) {
+                    AppMode.SHIZUKU_COCKPIT ->
+                        CarLifeShizukuManager.sendKeyEventAsync(KeyEvent.KEYCODE_BACK, virtualDisplayId)
+                    AppMode.MIRRORING ->
+                        CarLifeAccessibilityService.instance?.performBackAction()
+                    AppMode.COCKPIT ->
                         CockpitUiStateController.showGrid()
-                        if (stats.appMode == AppMode.SHIZUKU_COCKPIT) {
-                            CarLifeShizukuManager.sendKeyEventAsync(KeyEvent.KEYCODE_HOME, virtualDisplayId)
-                        }
-                        onBringLauncherToFront()
-                    },
-                    onBackPressed = {
-                        when (stats.appMode) {
-                            AppMode.SHIZUKU_COCKPIT ->
-                                CarLifeShizukuManager.sendKeyEventAsync(KeyEvent.KEYCODE_BACK, virtualDisplayId)
-                            AppMode.MIRRORING ->
-                                CarLifeAccessibilityService.instance?.performBackAction()
-                            AppMode.COCKPIT ->
-                                CockpitUiStateController.showGrid()
-                        }
-                    },
-                    onMapPressed = {
-                        if (stats.appMode == AppMode.SHIZUKU_COCKPIT) {
-                            val launchedNative = CarLifeLauncherRepository.launchPreferredNavigatorOnShizuku(
-                                context = context,
-                                targetDisplayId = virtualDisplayId
-                            )
-                            if (!launchedNative) {
-                                CockpitUiStateController.toggleMap()
-                            }
-                        } else {
-                            CockpitUiStateController.toggleMap()
-                        }
+                }
+            },
+            onMapPressed = {
+                if (stats.appMode == AppMode.SHIZUKU_COCKPIT) {
+                    val launchedNative = CarLifeLauncherRepository.launchPreferredNavigatorOnShizuku(
+                        context = context,
+                        targetDisplayId = virtualDisplayId
+                    )
+                    if (!launchedNative) {
+                        CockpitUiStateController.toggleMap()
                     }
-                )
+                } else {
+                    CockpitUiStateController.toggleMap()
+                }
             }
-
-            // Fixed non-overlapping 4-button navigation bar at bottom of 1280×720 Head Unit screen
-            com.example.ui.components.CarLifeSystemControlBar(
-                onMicClick = {
-                    com.example.ui.components.launchSystemVoiceAssistant(context)
-                },
-                onRecentsClick = {
-                    if (stats.appMode == AppMode.SHIZUKU_COCKPIT) {
-                        CarLifeShizukuManager.sendKeyEventAsync(KeyEvent.KEYCODE_APP_SWITCH, virtualDisplayId)
-                    } else {
-                        CockpitUiStateController.showGrid()
-                    }
-                },
-                onHomeClick = {
-                    CockpitUiStateController.showGrid()
-                    if (stats.appMode == AppMode.SHIZUKU_COCKPIT) {
-                        CarLifeShizukuManager.sendKeyEventAsync(KeyEvent.KEYCODE_HOME, virtualDisplayId)
-                    }
-                    onBringLauncherToFront()
-                },
-                onBackClick = {
-                    if (!CockpitUiStateController.handleCockpitBack()) {
-                        when (stats.appMode) {
-                            AppMode.SHIZUKU_COCKPIT ->
-                                CarLifeShizukuManager.sendKeyEventAsync(KeyEvent.KEYCODE_BACK, virtualDisplayId)
-                            AppMode.MIRRORING ->
-                                CarLifeAccessibilityService.instance?.performBackAction()
-                            AppMode.COCKPIT ->
-                                CockpitUiStateController.showGrid()
-                        }
-                    }
-                },
-                barHeight = barHeightDp,
-                respectSystemBottomInsets = false
-            )
-        }
+        )
 
         val primaryAccent = MaterialTheme.colorScheme.primary
         Canvas(modifier = Modifier.fillMaxSize()) {
@@ -3713,7 +3622,6 @@ private fun ProjectedCarLifeLauncherContainer(
 private enum class ShizukuTouchTarget {
     NONE,
     PRESENTATION,
-    SYSTEM_BAR_OVERLAY,
     LEFT_PANEL_OVERLAY,
     EXTERNAL_APP_SHIZUKU
 }

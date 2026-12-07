@@ -92,11 +92,26 @@ data class ScreenKeepAliveConfig(
      */
     val autoWakeOnScreenOff: Boolean = false,
     /**
+     * Automatically requests and starts `MediaProjection` screen broadcast when the USB accessory
+     * connects (after [autoStartBroadcastDelayMs] ms).
+     */
+    val autoStartBroadcastOnUsb: Boolean = true,
+    /**
+     * Configurable delay (ms) between USB accessory attach and launching the `MediaProjection`
+     * broadcast request (`0..5000 ms`).
+     */
+    val autoStartBroadcastDelayMs: Long = ScreenKeepAlivePreferences.DEFAULT_AUTO_START_BROADCAST_DELAY_MS,
+    /**
      * Automatically confirms Android's «Весь экран» (`MediaProjection`) consent dialog
      * via `CarLifeAccessibilityService` during the armed request window so mirroring starts
      * hands-free when the USB cable connects.
      */
     val autoConfirmMediaProjection: Boolean = true,
+    /**
+     * Configurable delay (ms) before `CarLifeAccessibilityService` clicks «Весь экран» /
+     * «Начать трансляцию» once the system MediaProjection dialog appears (`100..3000 ms`).
+     */
+    val autoConfirmTapDelayMs: Long = ScreenKeepAlivePreferences.DEFAULT_AUTO_CONFIRM_TAP_DELAY_MS,
     /**
      * Optional camera cutout fill while USB streaming is active.
      * Defaults to `false` so base 1280×720 rendering never enters the notch/camera cutout region.
@@ -146,9 +161,20 @@ object ScreenKeepAlivePreferences {
     private const val KEY_DIM_PHONE_SCREEN_USB = "screen_auto_dim_1pct_on_usb_v2"
     private const val KEY_AUTO_ROTATE_LEFT_USB = "screen_auto_rotate_left_on_usb"
     private const val KEY_AUTO_WAKE_SCREEN_OFF = "screen_auto_wake_on_off"
+    private const val KEY_AUTO_START_BROADCAST_USB = "screen_auto_start_broadcast_on_usb"
+    private const val KEY_AUTO_START_BROADCAST_DELAY_MS = "screen_auto_start_broadcast_delay_ms"
     private const val KEY_AUTO_CONFIRM_MP = "screen_auto_confirm_media_projection"
+    private const val KEY_AUTO_CONFIRM_TAP_DELAY_MS = "screen_auto_confirm_tap_delay_ms"
     private const val KEY_FILL_CAMERA_CUTOUT_USB = "screen_fill_camera_cutout_on_usb"
     private const val KEY_VIDEO_SCALE_MODE = "mirror_video_scale_mode_v2"
+
+    const val MIN_AUTO_START_BROADCAST_DELAY_MS = 0L
+    const val MAX_AUTO_START_BROADCAST_DELAY_MS = 5_000L
+    const val DEFAULT_AUTO_START_BROADCAST_DELAY_MS = 600L
+
+    const val MIN_AUTO_CONFIRM_TAP_DELAY_MS = 100L
+    const val MAX_AUTO_CONFIRM_TAP_DELAY_MS = 3_000L
+    const val DEFAULT_AUTO_CONFIRM_TAP_DELAY_MS = 250L
 
     private val _config = MutableStateFlow(ScreenKeepAliveConfig())
     val config: StateFlow<ScreenKeepAliveConfig> = _config.asStateFlow()
@@ -161,13 +187,24 @@ object ScreenKeepAlivePreferences {
 
     fun load(context: Context): ScreenKeepAliveConfig {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val rawStartDelay = prefs.getLong(
+            KEY_AUTO_START_BROADCAST_DELAY_MS,
+            DEFAULT_AUTO_START_BROADCAST_DELAY_MS
+        ).coerceIn(MIN_AUTO_START_BROADCAST_DELAY_MS, MAX_AUTO_START_BROADCAST_DELAY_MS)
+        val rawTapDelay = prefs.getLong(
+            KEY_AUTO_CONFIRM_TAP_DELAY_MS,
+            DEFAULT_AUTO_CONFIRM_TAP_DELAY_MS
+        ).coerceIn(MIN_AUTO_CONFIRM_TAP_DELAY_MS, MAX_AUTO_CONFIRM_TAP_DELAY_MS)
         return ScreenKeepAliveConfig(
             keepAliveOnScreenOff = prefs.getBoolean(KEY_KEEP_ALIVE_SCREEN_OFF, true),
             keepScreenAwakeOverlay = prefs.getBoolean(KEY_KEEP_AWAKE_OVERLAY, true),
             dimPhoneScreenDuringMirroring = prefs.getBoolean(KEY_DIM_PHONE_SCREEN_USB, true),
             autoRotateLeftOnUsb = prefs.getBoolean(KEY_AUTO_ROTATE_LEFT_USB, true),
             autoWakeOnScreenOff = prefs.getBoolean(KEY_AUTO_WAKE_SCREEN_OFF, false),
+            autoStartBroadcastOnUsb = prefs.getBoolean(KEY_AUTO_START_BROADCAST_USB, true),
+            autoStartBroadcastDelayMs = rawStartDelay,
             autoConfirmMediaProjection = prefs.getBoolean(KEY_AUTO_CONFIRM_MP, true),
+            autoConfirmTapDelayMs = rawTapDelay,
             fillCameraCutoutOnUsb = prefs.getBoolean(KEY_FILL_CAMERA_CUTOUT_USB, false),
             videoScaleMode = MirrorVideoScaleMode.fromId(
                 prefs.getString(KEY_VIDEO_SCALE_MODE, MirrorVideoScaleMode.FIT_NATIVE.id)
@@ -179,7 +216,17 @@ object ScreenKeepAlivePreferences {
         context: Context? = null,
         transform: (ScreenKeepAliveConfig) -> ScreenKeepAliveConfig
     ): ScreenKeepAliveConfig {
-        val next = transform(_config.value)
+        val rawNext = transform(_config.value)
+        val next = rawNext.copy(
+            autoStartBroadcastDelayMs = rawNext.autoStartBroadcastDelayMs.coerceIn(
+                MIN_AUTO_START_BROADCAST_DELAY_MS,
+                MAX_AUTO_START_BROADCAST_DELAY_MS
+            ),
+            autoConfirmTapDelayMs = rawNext.autoConfirmTapDelayMs.coerceIn(
+                MIN_AUTO_CONFIRM_TAP_DELAY_MS,
+                MAX_AUTO_CONFIRM_TAP_DELAY_MS
+            )
+        )
         _config.value = next
         if (context != null) {
             save(context, next)
@@ -196,7 +243,10 @@ object ScreenKeepAlivePreferences {
             .remove(KEY_DIM_PHONE_SCREEN_USB)
             .remove(KEY_AUTO_ROTATE_LEFT_USB)
             .remove(KEY_AUTO_WAKE_SCREEN_OFF)
+            .remove(KEY_AUTO_START_BROADCAST_USB)
+            .remove(KEY_AUTO_START_BROADCAST_DELAY_MS)
             .remove(KEY_AUTO_CONFIRM_MP)
+            .remove(KEY_AUTO_CONFIRM_TAP_DELAY_MS)
             .remove(KEY_FILL_CAMERA_CUTOUT_USB)
             .remove(KEY_VIDEO_SCALE_MODE)
             .apply()
@@ -212,7 +262,10 @@ object ScreenKeepAlivePreferences {
             .putBoolean(KEY_DIM_PHONE_SCREEN_USB, cfg.dimPhoneScreenDuringMirroring)
             .putBoolean(KEY_AUTO_ROTATE_LEFT_USB, cfg.autoRotateLeftOnUsb)
             .putBoolean(KEY_AUTO_WAKE_SCREEN_OFF, cfg.autoWakeOnScreenOff)
+            .putBoolean(KEY_AUTO_START_BROADCAST_USB, cfg.autoStartBroadcastOnUsb)
+            .putLong(KEY_AUTO_START_BROADCAST_DELAY_MS, cfg.autoStartBroadcastDelayMs)
             .putBoolean(KEY_AUTO_CONFIRM_MP, cfg.autoConfirmMediaProjection)
+            .putLong(KEY_AUTO_CONFIRM_TAP_DELAY_MS, cfg.autoConfirmTapDelayMs)
             .putBoolean(KEY_FILL_CAMERA_CUTOUT_USB, cfg.fillCameraCutoutOnUsb)
             .putString(KEY_VIDEO_SCALE_MODE, cfg.videoScaleMode.id)
             .apply()

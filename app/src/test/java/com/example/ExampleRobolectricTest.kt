@@ -1505,9 +1505,32 @@ class ExampleRobolectricTest {
       assertTrue(mirrorChecklist.allPrerequisitesReady)
 
       ScreenKeepAlivePreferences.clear(context)
-      assertTrue(ScreenKeepAlivePreferences.init(context).autoConfirmMediaProjection)
-      ScreenKeepAlivePreferences.updateConfig(context) { it.copy(autoConfirmMediaProjection = false) }
-      assertFalse(ScreenKeepAlivePreferences.init(context).autoConfirmMediaProjection)
+      val defaultCfg = ScreenKeepAlivePreferences.init(context)
+      assertTrue(defaultCfg.autoConfirmMediaProjection)
+      assertTrue(defaultCfg.autoStartBroadcastOnUsb)
+      assertEquals(600L, defaultCfg.autoStartBroadcastDelayMs)
+      assertEquals(250L, defaultCfg.autoConfirmTapDelayMs)
+      assertEquals(250L, CarLifeAccessibilityService.resolveAutoConfirmDelayMs())
+
+      ScreenKeepAlivePreferences.updateConfig(context) {
+        it.copy(
+          autoConfirmMediaProjection = false,
+          autoStartBroadcastOnUsb = false,
+          autoStartBroadcastDelayMs = 9_999L,
+          autoConfirmTapDelayMs = 42L
+        )
+      }
+      val updatedCfg = ScreenKeepAlivePreferences.init(context)
+      assertFalse(updatedCfg.autoConfirmMediaProjection)
+      assertFalse(updatedCfg.autoStartBroadcastOnUsb)
+      assertEquals(5_000L, updatedCfg.autoStartBroadcastDelayMs)
+      assertEquals(100L, updatedCfg.autoConfirmTapDelayMs)
+      assertEquals(100L, CarLifeAccessibilityService.resolveAutoConfirmDelayMs())
+
+      ScreenKeepAlivePreferences.updateConfig(context) {
+        it.copy(autoStartBroadcastDelayMs = 1_400L, autoConfirmTapDelayMs = 850L)
+      }
+      assertEquals(850L, CarLifeAccessibilityService.resolveAutoConfirmDelayMs())
     } finally {
       AppEditionConfig.setMirrorOnlyOverrideForTesting(null)
       ScreenKeepAlivePreferences.clear(context)
@@ -2148,7 +2171,7 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun `CarLifeViewportCalculator partitions 1280x720 with non-overlapping 4-button bar and reactive pin toggle`() {
+  fun `CarLifeViewportCalculator uses full 1280x720 height without control bar and toggles left panel cleanly`() {
     val context = ApplicationProvider.getApplicationContext<Context>()
     com.example.core.projection.CarLifeUiLayoutPreferences.clear(context)
     try {
@@ -2160,25 +2183,23 @@ class ExampleRobolectricTest {
       com.example.core.projection.CarLifeUiLayoutPreferences.setPinAppsWindowInCarLife(context, true)
       assertTrue(com.example.core.projection.CarLifeUiLayoutPreferences.init(context).pinAppsWindowInCarLife)
 
-      // 1. Pinned ON at 1280x720: bottom control bar sits at [0,664,1280,720], never overlapping content
+      // 1. Pinned ON at 1280x720: zero bottom control bar, apps panel [0..250], CarLife [250..1280], full 720 height
       val pinned = com.example.core.projection.CarLifeViewportCalculator.computeWorkspaceGeometry(
         totalWidthPx = 1280,
         totalHeightPx = 720,
         pinAppsWindowInCarLife = true,
         isCarLifeContentActive = true
       )
-      assertEquals(0, pinned.controlBarRect.left)
-      assertEquals(664, pinned.controlBarRect.top)
-      assertEquals(1280, pinned.controlBarRect.right)
+      assertEquals(0, pinned.controlBarRect.height)
+      assertEquals(720, pinned.controlBarRect.top)
       assertEquals(720, pinned.controlBarRect.bottom)
       assertTrue(pinned.isAppsPanelVisible)
       assertEquals(0, pinned.appsPanelRect.left)
       assertEquals(250, pinned.appsPanelRect.right)
-      assertEquals(664, pinned.appsPanelRect.bottom)
+      assertEquals(720, pinned.appsPanelRect.bottom)
       assertEquals(250, pinned.carLifeContainerRect.left)
       assertEquals(1280, pinned.carLifeContainerRect.right)
-      assertEquals(664, pinned.carLifeContainerRect.bottom)
-      assertTrue(pinned.carLifeContainerRect.bottom <= pinned.controlBarRect.top)
+      assertEquals(720, pinned.carLifeContainerRect.bottom)
       // Aspect-fitted rect never exceeds container width/height and preserves 16:9 ratio without cropping
       assertTrue(pinned.aspectFittedContentRect.left >= pinned.carLifeContainerRect.left)
       assertTrue(pinned.aspectFittedContentRect.right <= pinned.carLifeContainerRect.right)
@@ -2187,7 +2208,7 @@ class ExampleRobolectricTest {
       val pinnedRatio = pinned.aspectFittedContentRect.width.toFloat() / pinned.aspectFittedContentRect.height.toFloat()
       assertEquals(16f / 9f, pinnedRatio, 0.02f)
 
-      // 2. Pinned OFF + CarLife active at 1280x720: left sidebar collapses, container spans 100% width
+      // 2. Pinned OFF + CarLife active at 1280x720: left sidebar collapses, container spans full 1280x720
       val unpinnedActive = com.example.core.projection.CarLifeViewportCalculator.computeWorkspaceGeometry(
         totalWidthPx = 1280,
         totalHeightPx = 720,
@@ -2198,9 +2219,8 @@ class ExampleRobolectricTest {
       assertEquals(0, unpinnedActive.appsPanelRect.width)
       assertEquals(0, unpinnedActive.carLifeContainerRect.left)
       assertEquals(1280, unpinnedActive.carLifeContainerRect.right)
-      assertEquals(664, unpinnedActive.carLifeContainerRect.bottom)
-      assertEquals(664, unpinnedActive.controlBarRect.top)
-      assertTrue(unpinnedActive.carLifeContainerRect.bottom <= unpinnedActive.controlBarRect.top)
+      assertEquals(720, unpinnedActive.carLifeContainerRect.bottom)
+      assertEquals(0, unpinnedActive.controlBarRect.height)
       val unpinnedRatio = unpinnedActive.aspectFittedContentRect.width.toFloat() / unpinnedActive.aspectFittedContentRect.height.toFloat()
       assertEquals(16f / 9f, unpinnedRatio, 0.02f)
 
@@ -2214,6 +2234,7 @@ class ExampleRobolectricTest {
       assertTrue(unpinnedIdle.isAppsPanelVisible)
       assertEquals(250, unpinnedIdle.appsPanelRect.width)
       assertEquals(250, unpinnedIdle.carLifeContainerRect.left)
+      assertEquals(720, unpinnedIdle.carLifeContainerRect.bottom)
     } finally {
       com.example.core.projection.CarLifeUiLayoutPreferences.clear(context)
     }
@@ -2242,21 +2263,14 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun `Shizuku touch routing dispatches bottom bar to system overlay and toggles left panel by pinAppsWindow`() {
+  fun `Shizuku touch routing dispatches full 720px height and toggles left panel by pinAppsWindow`() {
     val context = ApplicationProvider.getApplicationContext<Context>()
     val injectedTouches = mutableListOf<Triple<Int, Float, Float>>()
     val leftPanelEvents = mutableListOf<Triple<Int, Float, Float>>()
-    val systemBarEvents = mutableListOf<Triple<Int, Float, Float>>()
 
     val fakeLeftPanelView = object : android.view.View(context) {
       override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         leftPanelEvents += Triple(event.actionMasked, event.x, event.y)
-        return true
-      }
-    }
-    val fakeSystemBarView = object : android.view.View(context) {
-      override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-        systemBarEvents += Triple(event.actionMasked, event.x, event.y)
         return true
       }
     }
@@ -2297,10 +2311,34 @@ class ExampleRobolectricTest {
       manager.appMode = AppMode.SHIZUKU_COCKPIT
       manager.isShizukuLauncherGridVisible = false
       manager.shizukuLeftPanelViewForTesting = fakeLeftPanelView
-      manager.shizukuSystemBarViewForTesting = fakeSystemBarView
 
       kotlinx.coroutines.runBlocking {
-        // 1. Touch inside fixed bottom control bar (y = 690 >= 664) routes to systemBarView with local Y = 26
+        // 1. Pinned mode: bottom-area touch (y = 690) routes cleanly inside 720px frame:
+        //    left panel x = 120 goes to leftPanelView, right area x = 500 goes directly to Shizuku app
+        manager.injectTouchPacket(
+          CarLifeTouchPacket(
+            androidAction = MotionEvent.ACTION_DOWN,
+            rawX = 120,
+            rawY = 690,
+            huWidth = 1280,
+            huHeight = 720,
+            synthesizeClickUp = false
+          )
+        )
+        manager.injectTouchPacket(
+          CarLifeTouchPacket(
+            androidAction = MotionEvent.ACTION_UP,
+            rawX = 120,
+            rawY = 690,
+            huWidth = 1280,
+            huHeight = 720,
+            synthesizeClickUp = false
+          )
+        )
+        assertEquals(2, leftPanelEvents.size)
+        assertEquals(120f, leftPanelEvents[0].second, 1f)
+        assertEquals(690f, leftPanelEvents[0].third, 1f)
+
         manager.injectTouchPacket(
           CarLifeTouchPacket(
             androidAction = MotionEvent.ACTION_DOWN,
@@ -2321,13 +2359,14 @@ class ExampleRobolectricTest {
             synthesizeClickUp = false
           )
         )
-        assertEquals(2, systemBarEvents.size)
-        assertEquals(500f, systemBarEvents[0].second, 1f)
-        assertEquals(26f, systemBarEvents[0].third, 1f)
-        assertTrue(injectedTouches.isEmpty())
+        assertEquals(2, injectedTouches.size)
+        assertEquals(500f, injectedTouches[0].second, 1f)
+        assertEquals(690f, injectedTouches[0].third, 1f)
 
         // 2. Unpinned mode while external Shizuku app is active: left edge touch (x = 120, y = 300)
-        // routes directly to the full-width Shizuku app instead of the hidden left sidebar
+        // routes directly to the full-width 1280x720 Shizuku app instead of the hidden left sidebar
+        leftPanelEvents.clear()
+        injectedTouches.clear()
         CarLifeUiLayoutPreferences.setPinAppsWindowInCarLife(context, false)
         manager.injectTouchPacket(
           CarLifeTouchPacket(
@@ -2358,7 +2397,6 @@ class ExampleRobolectricTest {
     } finally {
       CarLifeUiLayoutPreferences.clear(context)
       manager.shizukuLeftPanelViewForTesting = null
-      manager.shizukuSystemBarViewForTesting = null
       CarLifeShizukuManager.setServiceForTesting(null)
     }
   }

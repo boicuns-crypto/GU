@@ -51,7 +51,7 @@ class CarLifeShizukuService : ICarLifeShizukuService.Stub {
             left = RIGHT_PANE_LEFT_PX,
             top = 0,
             right = RIGHT_PANE_RIGHT_PX,
-            bottom = RIGHT_PANE_BOTTOM_PX - 56
+            bottom = RIGHT_PANE_BOTTOM_PX
         )
     }
 

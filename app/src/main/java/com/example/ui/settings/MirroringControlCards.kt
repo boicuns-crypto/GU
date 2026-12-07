@@ -460,8 +460,21 @@ fun ScreenKeepAliveSettingsCard(
             )
 
             SettingsSwitchRow(
+                title = "Автоматически начать трансляцию",
+                subtitle = "Автоматически запускает запрос трансляции экрана при подключении USB с настраиваемой задержкой по времени",
+                checked = config.autoStartBroadcastOnUsb,
+                testTag = "screen_auto_start_broadcast_switch",
+                onCheckedChange = { enabled ->
+                    ScreenKeepAlivePreferences.updateConfig(context) {
+                        it.copy(autoStartBroadcastOnUsb = enabled)
+                    }
+                    onNotifyServiceConfigChanged()
+                }
+            )
+
+            SettingsSwitchRow(
                 title = "Автоподтверждение «Весь экран»",
-                subtitle = "Автоматически выбирает «Весь экран» и нажимает «Начать» в системном окне MediaProjection (требует службу спец. возможностей)",
+                subtitle = "Автоматически выбирает «Весь экран» и нажимает «Начать трансляцию» в окне MediaProjection (требует службу спец. возможностей)",
                 checked = config.autoConfirmMediaProjection,
                 testTag = "screen_auto_confirm_mp_switch",
                 onCheckedChange = { enabled ->
@@ -471,6 +484,66 @@ fun ScreenKeepAliveSettingsCard(
                     onNotifyServiceConfigChanged()
                 }
             )
+
+            if (config.autoStartBroadcastOnUsb || config.autoConfirmMediaProjection) {
+                Surface(
+                    color = colorScheme.background,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, colorScheme.outline)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (config.autoStartBroadcastOnUsb) {
+                            val startDelayLabel = if (config.autoStartBroadcastDelayMs <= 0L) {
+                                "0 мс (сразу)"
+                            } else {
+                                "${com.example.ui.theme.formatThousands(config.autoStartBroadcastDelayMs)} мс (${"%.1f".format(config.autoStartBroadcastDelayMs / 1000f)} с)"
+                            }
+                            TouchSliderRow(
+                                label = "Задержка старта трансляции по USB",
+                                valueText = startDelayLabel,
+                                helper = "Пауза после подключения USB-кабеля перед открытием трансляции экрана",
+                                value = config.autoStartBroadcastDelayMs.toFloat(),
+                                valueRange = ScreenKeepAlivePreferences.MIN_AUTO_START_BROADCAST_DELAY_MS.toFloat()..
+                                    ScreenKeepAlivePreferences.MAX_AUTO_START_BROADCAST_DELAY_MS.toFloat(),
+                                testTag = "auto_start_broadcast_delay_slider",
+                                onValueChange = { v ->
+                                    val snapped = ((v / 100f).roundToInt() * 100L)
+                                    ScreenKeepAlivePreferences.updateConfig(context) {
+                                        it.copy(autoStartBroadcastDelayMs = snapped)
+                                    }
+                                    onNotifyServiceConfigChanged()
+                                }
+                            )
+                        }
+
+                        if (config.autoConfirmMediaProjection) {
+                            val tapDelayLabel =
+                                "${com.example.ui.theme.formatThousands(config.autoConfirmTapDelayMs)} мс (${"%.2f".format(config.autoConfirmTapDelayMs / 1000f)} с)"
+                            TouchSliderRow(
+                                label = "Тайминг нажатия «Начать трансляцию»",
+                                valueText = tapDelayLabel,
+                                helper = "Увеличьте, если системное окно One UI / Android появляется медленнее и автоклик не успевает",
+                                value = config.autoConfirmTapDelayMs.toFloat(),
+                                valueRange = ScreenKeepAlivePreferences.MIN_AUTO_CONFIRM_TAP_DELAY_MS.toFloat()..
+                                    ScreenKeepAlivePreferences.MAX_AUTO_CONFIRM_TAP_DELAY_MS.toFloat(),
+                                testTag = "auto_confirm_tap_delay_slider",
+                                onValueChange = { v ->
+                                    val snapped = ((v / 50f).roundToInt() * 50L)
+                                    ScreenKeepAlivePreferences.updateConfig(context) {
+                                        it.copy(autoConfirmTapDelayMs = snapped)
+                                    }
+                                    onNotifyServiceConfigChanged()
+                                }
+                            )
+                        }
+                    }
+                }
+            }
 
             val needsOverlayPerm = config.keepScreenAwakeOverlay ||
                 config.dimPhoneScreenDuringMirroring ||

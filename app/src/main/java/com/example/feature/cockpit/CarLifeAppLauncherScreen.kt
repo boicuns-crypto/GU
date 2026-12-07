@@ -1015,7 +1015,7 @@ private fun CompactTopDockBar(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 VwDockNavKey(
@@ -1024,6 +1024,7 @@ private fun CompactTopDockBar(
                     active = !isMapActive,
                     testTag = "dock_home_button",
                     onClick = onHomeClick,
+                    compact = true,
                     modifier = Modifier.weight(1f)
                 )
                 VwDockNavKey(
@@ -1032,6 +1033,7 @@ private fun CompactTopDockBar(
                     active = false,
                     testTag = "dock_back_button",
                     onClick = onBackClick,
+                    compact = true,
                     modifier = Modifier.weight(1f)
                 )
                 VwDockNavKey(
@@ -1040,6 +1042,7 @@ private fun CompactTopDockBar(
                     active = isMapActive,
                     testTag = "dock_map_button",
                     onClick = onMapClick,
+                    compact = true,
                     modifier = Modifier.weight(1f)
                 )
             }

@@ -16,6 +16,8 @@ import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.ComponentActivity
@@ -154,8 +156,6 @@ import com.example.feature.cockpit.CockpitUiStateController
 import com.example.feature.cockpit.MediaPlayerController
 import com.example.feature.cockpit.MediaState
 import com.example.protocol.carlife.CarLifeChannel
-import com.example.ui.components.CarLifeSystemControlBar
-import com.example.ui.components.launchSystemVoiceAssistant
 import com.example.ui.guide.SetupGuideScreen
 import com.example.ui.settings.ScreenKeepAliveSettingsCard
 import com.example.ui.settings.TouchSensitivitySettingsCard
@@ -182,10 +182,13 @@ class MainActivity : ComponentActivity() {
     private var originalCutoutMode: Int? = null
     private var isCutoutFillApplied: Boolean = false
     private var usbDetachReceiverRegistered: Boolean = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var pendingAutoStartBroadcastRunnable: Runnable? = null
 
     private val usbDetachReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action == UsbManager.ACTION_USB_ACCESSORY_DETACHED) {
+                cancelPendingAutoStartBroadcast()
                 restoreDefaultWindowCutoutAndBars()
                 CarLifeShizukuManager.setNoCutoutOverlayEnabledAsync(false)
             }
@@ -371,6 +374,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        cancelPendingAutoStartBroadcast()
         restoreDefaultWindowCutoutAndBars()
         if (usbDetachReceiverRegistered) {
             runCatching { unregisterReceiver(usbDetachReceiver) }
@@ -517,6 +521,35 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun cancelPendingAutoStartBroadcast() {
+        pendingAutoStartBroadcastRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingAutoStartBroadcastRunnable = null
+    }
+
+    private fun scheduleAutoStartBroadcast(delayMs: Long) {
+        cancelPendingAutoStartBroadcast()
+        val safeDelay = delayMs.coerceIn(
+            ScreenKeepAlivePreferences.MIN_AUTO_START_BROADCAST_DELAY_MS,
+            ScreenKeepAlivePreferences.MAX_AUTO_START_BROADCAST_DELAY_MS
+        )
+        if (safeDelay <= 0L) {
+            requestScreenCapturePermission()
+            return
+        }
+        val task = Runnable {
+            pendingAutoStartBroadcastRunnable = null
+            if (!isFinishing &&
+                !isDestroyed &&
+                ScreenKeepAlivePreferences.config.value.autoStartBroadcastOnUsb &&
+                !MediaProjectionTokenStore.hasValidToken.value
+            ) {
+                requestScreenCapturePermission()
+            }
+        }
+        pendingAutoStartBroadcastRunnable = task
+        mainHandler.postDelayed(task, safeDelay)
+    }
+
     private fun handleUsbAccessoryIntent(intent: Intent?) {
         if (intent?.action == UsbManager.ACTION_USB_ACCESSORY_ATTACHED) {
             val accessory: UsbAccessory? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -527,8 +560,9 @@ class MainActivity : ComponentActivity() {
             }
             BridgeForegroundService.startWithAccessory(this, accessory)
 
-            if (!MediaProjectionTokenStore.hasValidToken.value) {
-                requestScreenCapturePermission()
+            val keepAliveCfg = ScreenKeepAlivePreferences.config.value
+            if (keepAliveCfg.autoStartBroadcastOnUsb && !MediaProjectionTokenStore.hasValidToken.value) {
+                scheduleAutoStartBroadcast(keepAliveCfg.autoStartBroadcastDelayMs)
             }
         }
     }
@@ -963,44 +997,6 @@ fun CarLifeBridgeApp(
                     }
                 }
             }
-        },
-        bottomBar = {
-            // Fixed non-overlapping 4-button navigation bar pinned across ALL modes and orientations
-            CarLifeSystemControlBar(
-                onMicClick = {
-                    val launched = launchSystemVoiceAssistant(context)
-                    if (!launched) {
-                        BridgeTelemetryBus.updateState {
-                            it.copy(lastProtocolEvent = "Голосовой ассистент не найден на устройстве")
-                        }
-                    }
-                },
-                onRecentsClick = {
-                    val a11y = CarLifeAccessibilityService.instance
-                    if (a11y != null && a11y.performRecentsAction()) {
-                        BridgeTelemetryBus.updateState {
-                            it.copy(lastProtocolEvent = "Системная панель: Недавние / Меню")
-                        }
-                    } else if (!isMirrorOnly) {
-                        selectedTab = 0
-                        CockpitUiStateController.showGrid()
-                    }
-                },
-                onHomeClick = {
-                    CockpitUiStateController.showGrid()
-                    selectedTab = defaultTab
-                },
-                onBackClick = {
-                    when {
-                        effectiveSelectedTab == 0 && CockpitUiStateController.handleCockpitBack() -> Unit
-                        effectiveSelectedTab != defaultTab -> selectedTab = defaultTab
-                        CarLifeAccessibilityService.instance?.performBackAction() == true -> Unit
-                        else -> (context as? ComponentActivity)?.onBackPressedDispatcher?.onBackPressed()
-                    }
-                },
-                barHeight = 52.dp,
-                respectSystemBottomInsets = true
-            )
         }
     ) { innerPadding ->
         BoxWithConstraints(
@@ -1013,7 +1009,9 @@ fun CarLifeBridgeApp(
                 modifier = Modifier
                     .fillMaxSize()
                     .windowInsetsPadding(
-                        WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)
+                        WindowInsets.safeDrawing.only(
+                            WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom
+                        )
                     ),
                 verticalAlignment = Alignment.Top
             ) {
@@ -2853,7 +2851,7 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
                                     text = if (uiLayoutConfig.pinAppsWindowInCarLife) {
                                         "Вкл — панель приложений закреплена слева, окно CarLife автоматически подгоняется в свободную область (${formatDimensionsWithThousands(baseGeometry.carLifeContainerRect.width, baseGeometry.carLifeContainerRect.height)}) без обрезания"
                                     } else {
-                                        "Выкл — панель приложений скрывается при открытии CarLife-контента, рабочая область расширяется до фиксированной панели управления (${formatDimensionsWithThousands(baseGeometry.carLifeContainerRect.width, baseGeometry.carLifeContainerRect.height)})"
+                                        "Выкл — панель приложений скрывается при открытии CarLife-контента, рабочая область расширяется на 100% экрана (${formatDimensionsWithThousands(baseGeometry.carLifeContainerRect.width, baseGeometry.carLifeContainerRect.height)})"
                                     },
                                     normalColor = colorScheme.onSurfaceVariant,
                                     mutedZeroColor = vw.textMuted

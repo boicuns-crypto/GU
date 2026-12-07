@@ -80,13 +80,14 @@ class CarLifeAccessibilityService : AccessibilityService() {
         if (!isMediaProjectionDialogPackage(pkgName, clsName)) return
 
         if (!autoConfirmInProgress.compareAndSet(false, true)) return
+        val tapDelayMs = resolveAutoConfirmDelayMs()
         mainHandler.postDelayed({
             try {
                 attemptAutoConfirmMediaProjectionWindow()
             } finally {
                 autoConfirmInProgress.set(false)
             }
-        }, AUTO_CONFIRM_DEBOUNCE_MS)
+        }, tapDelayMs)
     }
 
     private fun attemptAutoConfirmMediaProjectionWindow() {
@@ -562,6 +563,12 @@ class CarLifeAccessibilityService : AccessibilityService() {
         )
 
         private val autoConfirmDeadlineElapsedMs = AtomicLong(0L)
+
+        fun resolveAutoConfirmDelayMs(): Long =
+            com.example.core.projection.ScreenKeepAlivePreferences.config.value.autoConfirmTapDelayMs.coerceIn(
+                com.example.core.projection.ScreenKeepAlivePreferences.MIN_AUTO_CONFIRM_TAP_DELAY_MS,
+                com.example.core.projection.ScreenKeepAlivePreferences.MAX_AUTO_CONFIRM_TAP_DELAY_MS
+            )
 
         /**
          * Arms a strictly time-bounded window during which [CarLifeAccessibilityService]

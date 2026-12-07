@@ -14,7 +14,7 @@ data class CarLifeUiLayoutConfig(
     val pinAppsWindowInCarLife: Boolean = true,
     val baseWidthPx: Int = 1280,
     val baseHeightPx: Int = 720,
-    val controlBarHeightDp: Int = 56
+    val controlBarHeightDp: Int = 0
 )
 
 /**
@@ -72,11 +72,11 @@ data class LayoutRectPx(
 
 /**
  * Partitioned screen geometry guaranteeing:
- * 1) Fixed 4-button navigation control bar stays strictly outside/below the workspace (never overlaps content).
+ * 1) Full workspace height (`0..totalHeightPx`, e.g. `1280×720`) is available for video projection without a bottom control bar.
  * 2) When [isAppsPanelPinned] is true, the apps sidebar stays pinned on the left and [carLifeContainerRect]
  *    shrinks to the exact remaining area cleanly without cropping.
  * 3) When [isAppsPanelPinned] is false and CarLife content is active, [appsPanelRect] collapses (`width == 0`)
- *    and [carLifeContainerRect] expands to 100% of the workspace width up to [controlBarRect].
+ *    and [carLifeContainerRect] expands to 100% of the workspace (`1280×720`).
  */
 data class CarLifeWorkspaceGeometry(
     val totalWidthPx: Int,
@@ -92,15 +92,10 @@ data class CarLifeWorkspaceGeometry(
 object CarLifeViewportCalculator {
     const val BASE_WIDTH_PX = 1280
     const val BASE_HEIGHT_PX = 720
-    const val DEFAULT_CONTROL_BAR_HEIGHT_PX = 56
+    const val DEFAULT_CONTROL_BAR_HEIGHT_PX = 0
 
-    fun computeControlBarHeightPx(totalHeightPx: Int): Int {
-        if (totalHeightPx <= 0) return DEFAULT_CONTROL_BAR_HEIGHT_PX
-        if (totalHeightPx == BASE_HEIGHT_PX) return DEFAULT_CONTROL_BAR_HEIGHT_PX
-        return ((totalHeightPx * DEFAULT_CONTROL_BAR_HEIGHT_PX) / BASE_HEIGHT_PX.toFloat())
-            .roundToInt()
-            .coerceIn(48, 72)
-    }
+    fun computeControlBarHeightPx(@Suppress("UNUSED_PARAMETER") totalHeightPx: Int): Int =
+        DEFAULT_CONTROL_BAR_HEIGHT_PX
 
     fun computeWorkspaceGeometry(
         totalWidthPx: Int,
@@ -113,7 +108,7 @@ object CarLifeViewportCalculator {
     ): CarLifeWorkspaceGeometry {
         val safeTotalW = totalWidthPx.coerceAtLeast(1)
         val safeTotalH = totalHeightPx.coerceAtLeast(1)
-        val safeBarH = controlBarHeightPx.coerceIn(1, (safeTotalH / 3).coerceAtLeast(1))
+        val safeBarH = controlBarHeightPx.coerceIn(0, (safeTotalH / 3).coerceAtLeast(0))
         val workspaceBottom = (safeTotalH - safeBarH).coerceAtLeast(1)
 
         val controlBarRect = LayoutRectPx(
