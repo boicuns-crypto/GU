@@ -121,7 +121,12 @@ data class ScreenKeepAliveConfig(
      * Active H.264 video scaling / aspect-ratio variant across all Head Unit resolutions.
      * Defaults to [MirrorVideoScaleMode.FIT_NATIVE] (proportional fit without forced 16:9 cropping).
      */
-    val videoScaleMode: MirrorVideoScaleMode = MirrorVideoScaleMode.FIT_NATIVE
+    val videoScaleMode: MirrorVideoScaleMode = MirrorVideoScaleMode.FIT_NATIVE,
+    /**
+     * Allows automatic horizontal (`SENSOR_LANDSCAPE`) screen rotation specifically when YouTube
+     * playback/window is active, restoring previous orientation as soon as YouTube exits.
+     */
+    val allowYouTubeRotation: Boolean = true
 )
 
 /**
@@ -134,6 +139,7 @@ data class ScreenKeepAliveState(
     val isKeepAwakeOverlayActive: Boolean = false,
     val isDimmingActive: Boolean = false,
     val isAutoRotateLeftActive: Boolean = false,
+    val isYouTubeRotationActive: Boolean = false,
     val hasOverlayPermission: Boolean = false,
     val screenOffCount: Int = 0,
     val statusSummary: String = "USB отключён • Обычный режим экрана"
@@ -147,6 +153,7 @@ internal data class ScreenOverlayPolicy(
     val keepScreenOn: Boolean,
     val dimScreen: Boolean,
     val rotateLeft: Boolean,
+    val rotateYouTube: Boolean = false,
     val targetBrightness: Float,
     val targetOrientation: Int
 )
@@ -167,6 +174,7 @@ object ScreenKeepAlivePreferences {
     private const val KEY_AUTO_CONFIRM_TAP_DELAY_MS = "screen_auto_confirm_tap_delay_ms"
     private const val KEY_FILL_CAMERA_CUTOUT_USB = "screen_fill_camera_cutout_on_usb"
     private const val KEY_VIDEO_SCALE_MODE = "mirror_video_scale_mode_v2"
+    private const val KEY_ALLOW_YOUTUBE_ROTATION = "screen_allow_youtube_rotation"
 
     const val MIN_AUTO_START_BROADCAST_DELAY_MS = 0L
     const val MAX_AUTO_START_BROADCAST_DELAY_MS = 5_000L
@@ -208,7 +216,8 @@ object ScreenKeepAlivePreferences {
             fillCameraCutoutOnUsb = prefs.getBoolean(KEY_FILL_CAMERA_CUTOUT_USB, false),
             videoScaleMode = MirrorVideoScaleMode.fromId(
                 prefs.getString(KEY_VIDEO_SCALE_MODE, MirrorVideoScaleMode.FIT_NATIVE.id)
-            )
+            ),
+            allowYouTubeRotation = prefs.getBoolean(KEY_ALLOW_YOUTUBE_ROTATION, true)
         )
     }
 
@@ -249,6 +258,7 @@ object ScreenKeepAlivePreferences {
             .remove(KEY_AUTO_CONFIRM_TAP_DELAY_MS)
             .remove(KEY_FILL_CAMERA_CUTOUT_USB)
             .remove(KEY_VIDEO_SCALE_MODE)
+            .remove(KEY_ALLOW_YOUTUBE_ROTATION)
             .apply()
         _config.value = ScreenKeepAliveConfig()
     }
@@ -268,6 +278,7 @@ object ScreenKeepAlivePreferences {
             .putLong(KEY_AUTO_CONFIRM_TAP_DELAY_MS, cfg.autoConfirmTapDelayMs)
             .putBoolean(KEY_FILL_CAMERA_CUTOUT_USB, cfg.fillCameraCutoutOnUsb)
             .putString(KEY_VIDEO_SCALE_MODE, cfg.videoScaleMode.id)
+            .putBoolean(KEY_ALLOW_YOUTUBE_ROTATION, cfg.allowYouTubeRotation)
             .apply()
     }
 }
@@ -299,6 +310,9 @@ class ScreenKeepAliveManager(
 
     @Volatile
     private var isMirroringMode: Boolean = false
+
+    @Volatile
+    private var isYouTubeForeground: Boolean = false
 
     private var keepAliveView: View? = null
     private var currentOverlayParams: WindowManager.LayoutParams? = null
@@ -359,12 +373,21 @@ class ScreenKeepAliveManager(
     fun updateSessionState(
         isSessionActive: Boolean,
         isUsbConnected: Boolean,
-        isMirroringMode: Boolean
+        isMirroringMode: Boolean,
+        isYouTubeActive: Boolean = this.isYouTubeForeground
     ) {
         this.isServiceSessionActive = isSessionActive
         this.isUsbConnected = isUsbConnected
         this.isMirroringMode = isMirroringMode
+        this.isYouTubeForeground = isYouTubeActive
         applyCurrentConfig()
+    }
+
+    fun setYouTubeActive(active: Boolean) {
+        if (this.isYouTubeForeground != active) {
+            this.isYouTubeForeground = active
+            applyCurrentConfig()
+        }
     }
 
     fun applyCurrentConfig() {
@@ -375,7 +398,8 @@ class ScreenKeepAliveManager(
             isSessionActive = isServiceSessionActive,
             isUsbConnected = isUsbConnected,
             isMirroringMode = isMirroringMode,
-            hasOverlayPermission = hasOverlayPerm
+            hasOverlayPermission = hasOverlayPerm,
+            isYouTubeActive = isYouTubeForeground
         )
 
         runOnMain {
@@ -390,7 +414,8 @@ class ScreenKeepAliveManager(
                 hasOverlayPerm = hasOverlayPerm,
                 overlayActive = attached && policy.keepScreenOn,
                 dimActive = attached && policy.dimScreen,
-                rotateLeftActive = attached && policy.rotateLeft
+                rotateLeftActive = attached && policy.rotateLeft,
+                youtubeRotationActive = attached && policy.rotateYouTube
             )
         }
     }
@@ -419,6 +444,7 @@ class ScreenKeepAliveManager(
         isServiceSessionActive = false
         isUsbConnected = false
         isMirroringMode = false
+        isYouTubeForeground = false
         isStarted.set(false)
         if (isReceiverRegistered.compareAndSet(true, false)) {
             runCatching { appContext.unregisterReceiver(screenReceiver) }
@@ -429,7 +455,8 @@ class ScreenKeepAliveManager(
                 isScreenOff = !(powerManager?.isInteractive ?: true),
                 overlayActive = false,
                 dimActive = false,
-                rotateLeftActive = false
+                rotateLeftActive = false,
+                youtubeRotationActive = false
             )
         }
     }
@@ -567,12 +594,17 @@ class ScreenKeepAliveManager(
         rotateLeftActive: Boolean = keepAliveView != null &&
             isUsbConnected &&
             isMirroringMode &&
-            ScreenKeepAlivePreferences.config.value.autoRotateLeftOnUsb
+            ScreenKeepAlivePreferences.config.value.autoRotateLeftOnUsb,
+        youtubeRotationActive: Boolean = keepAliveView != null &&
+            isServiceSessionActive &&
+            isYouTubeForeground &&
+            ScreenKeepAlivePreferences.config.value.allowYouTubeRotation
     ) {
         val cfg = ScreenKeepAlivePreferences.config.value
         val needsOverlay = cfg.keepScreenAwakeOverlay ||
             cfg.dimPhoneScreenDuringMirroring ||
-            cfg.autoRotateLeftOnUsb
+            cfg.autoRotateLeftOnUsb ||
+            cfg.allowYouTubeRotation
         val summary = when {
             isScreenOff && cfg.keepAliveOnScreenOff ->
                 "Экран погашен • Зеркало и звук 0x0003 удерживаются (KeepAlive)"
@@ -580,6 +612,8 @@ class ScreenKeepAliveManager(
                 "Экран погашен"
             !hasOverlayPerm && needsOverlay ->
                 "Выдайте разрешение Overlay для автояркости 1% и автоповорота влево по USB"
+            youtubeRotationActive ->
+                "YouTube активен • Разрешён альбомный поворот (sensorLandscape)"
             dimActive && rotateLeftActive ->
                 "USB подключён • Яркость телефона 1% (на ГУ 100%) • Экран повёрнут влево"
             dimActive ->
@@ -600,6 +634,7 @@ class ScreenKeepAliveManager(
             isKeepAwakeOverlayActive = overlayActive,
             isDimmingActive = dimActive,
             isAutoRotateLeftActive = rotateLeftActive,
+            isYouTubeRotationActive = youtubeRotationActive,
             hasOverlayPermission = hasOverlayPerm,
             screenOffCount = screenOffCounter,
             statusSummary = summary
@@ -627,29 +662,42 @@ class ScreenKeepAliveManager(
             isSessionActive: Boolean,
             isUsbConnected: Boolean,
             isMirroringMode: Boolean,
-            hasOverlayPermission: Boolean
+            hasOverlayPermission: Boolean,
+            isYouTubeActive: Boolean = false
         ): ScreenOverlayPolicy {
             val activeUsbMirroring = isSessionActive && isUsbConnected && isMirroringMode
             val keepScreenOn = activeUsbMirroring && config.keepScreenAwakeOverlay
             val dimScreen = activeUsbMirroring && config.dimPhoneScreenDuringMirroring
             val rotateLeft = activeUsbMirroring && config.autoRotateLeftOnUsb
-            val shouldAttach = hasOverlayPermission && (keepScreenOn || dimScreen || rotateLeft)
+            val rotateYouTube = isSessionActive && config.allowYouTubeRotation && isYouTubeActive
+            val shouldAttach = hasOverlayPermission && (keepScreenOn || dimScreen || rotateLeft || rotateYouTube)
+            val targetOrientation = when {
+                rotateYouTube -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                rotateLeft -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
             return ScreenOverlayPolicy(
                 shouldAttachOverlay = shouldAttach,
                 keepScreenOn = keepScreenOn,
                 dimScreen = dimScreen,
                 rotateLeft = rotateLeft,
+                rotateYouTube = rotateYouTube,
                 targetBrightness = if (dimScreen) {
                     MIN_OLED_BRIGHTNESS
                 } else {
                     WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
                 },
-                targetOrientation = if (rotateLeft) {
-                    ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-                } else {
-                    ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-                }
+                targetOrientation = targetOrientation
             )
+        }
+
+        fun resolveActivityScreenOrientation(
+            config: ScreenKeepAliveConfig,
+            isYouTubeActive: Boolean
+        ): Int = if (config.allowYouTubeRotation && isYouTubeActive) {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
 
         fun shouldApplyDisplayCutoutFill(

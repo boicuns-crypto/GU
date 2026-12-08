@@ -513,5 +513,58 @@ class FullScreenMirrorGlScaler(
                 vScale = uniformSpan
             )
         }
+
+        fun scaleModeForForce16by9(force16by9Format: Boolean): MirrorVideoScaleMode =
+            if (force16by9Format) {
+                MirrorVideoScaleMode.CENTER_CROP_FULLSCREEN
+            } else {
+                MirrorVideoScaleMode.FIT_NATIVE
+            }
+
+        /**
+         * Computes the effective [FitCenterContentRect] inside the encoded frame `(encWidth × encHeight)`
+         * matching the exact pixels produced by [FullScreenMirrorGlScaler] for [scaleMode], so `0x0006`
+         * touch inverse-mapping stays 1:1 aligned with the rendered H.264 video frame.
+         */
+        fun computeActiveContentRect(
+            encWidth: Int,
+            encHeight: Int,
+            screenWidth: Int,
+            screenHeight: Int,
+            scaleMode: MirrorVideoScaleMode
+        ): FitCenterContentRect {
+            val safeEncW = encWidth.coerceAtLeast(1).toFloat()
+            val safeEncH = encHeight.coerceAtLeast(1).toFloat()
+            val safeScreenW = screenWidth.coerceAtLeast(1).toFloat()
+            val safeScreenH = screenHeight.coerceAtLeast(1).toFloat()
+
+            val fitScale = minOf(safeEncW / safeScreenW, safeEncH / safeScreenH)
+            val drawnW = (safeScreenW * fitScale).coerceIn(1f, safeEncW)
+            val drawnH = (safeScreenH * fitScale).coerceIn(1f, safeEncH)
+
+            val inUSpan = (drawnW / safeEncW).coerceAtLeast(1e-4f)
+            val inVSpan = (drawnH / safeEncH).coerceAtLeast(1e-4f)
+            val inU0 = (1f - inUSpan) * 0.5f
+            val inV0 = (1f - inVSpan) * 0.5f
+
+            val crop = when (scaleMode) {
+                MirrorVideoScaleMode.CENTER_CROP_FULLSCREEN -> computeCenterCrop1to1Rect(
+                    captureWidth = safeEncW.toInt(),
+                    captureHeight = safeEncH.toInt(),
+                    screenWidth = safeScreenW.toInt(),
+                    screenHeight = safeScreenH.toInt()
+                )
+                MirrorVideoScaleMode.FIT_NATIVE -> ActiveCropRect(0f, 0f, 1f, 1f)
+            }
+
+            val uScale = crop.uScale.coerceAtLeast(1e-4f)
+            val vScale = crop.vScale.coerceAtLeast(1e-4f)
+            return FitCenterContentRect(
+                contentOffsetX = safeEncW * ((inU0 - crop.uOffset) / uScale),
+                contentOffsetY = safeEncH * ((inV0 - crop.vOffset) / vScale),
+                contentWidth = (safeEncW * (inUSpan / uScale)).coerceAtLeast(1f),
+                contentHeight = (safeEncH * (inVSpan / vScale)).coerceAtLeast(1f)
+            )
+        }
     }
 }

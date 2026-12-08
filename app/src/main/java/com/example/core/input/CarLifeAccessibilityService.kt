@@ -74,8 +74,16 @@ class CarLifeAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event == null || !isAutoConfirmMediaProjectionArmed()) return
+        if (event == null) return
         val pkgName = event.packageName?.toString().orEmpty()
+        if ((event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+                event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) &&
+            pkgName.isNotBlank() &&
+            !isTransientSystemWindowPackage(pkgName)
+        ) {
+            _isYouTubeForegroundActive.value = isYouTubePackage(pkgName)
+        }
+        if (!isAutoConfirmMediaProjectionArmed()) return
         val clsName = event.className?.toString().orEmpty()
         if (!isMediaProjectionDialogPackage(pkgName, clsName)) return
 
@@ -225,6 +233,7 @@ class CarLifeAccessibilityService : AccessibilityService() {
             instance = null
         }
         _isServiceEnabled.value = false
+        _isYouTubeForegroundActive.value = false
         isTrackingGesture = false
         movementPoints.clear()
         return super.onUnbind(intent)
@@ -235,6 +244,7 @@ class CarLifeAccessibilityService : AccessibilityService() {
             instance = null
         }
         _isServiceEnabled.value = false
+        _isYouTubeForegroundActive.value = false
         isTrackingGesture = false
         movementPoints.clear()
         super.onDestroy()
@@ -643,6 +653,38 @@ class CarLifeAccessibilityService : AccessibilityService() {
 
         private val _isServiceEnabled = MutableStateFlow(false)
         val isServiceEnabled: StateFlow<Boolean> = _isServiceEnabled.asStateFlow()
+
+        private val _isYouTubeForegroundActive = MutableStateFlow(false)
+        val isYouTubeForegroundActive: StateFlow<Boolean> = _isYouTubeForegroundActive.asStateFlow()
+
+        private val YOUTUBE_PACKAGES = setOf(
+            "com.google.android.youtube",
+            "com.google.android.apps.youtube.kids",
+            "app.revanced.android.youtube",
+            "app.rvx.android.youtube",
+            "com.vanced.android.youtube"
+        )
+
+        fun isYouTubePackage(packageName: String?): Boolean {
+            val pkg = packageName?.trim()?.lowercase().orEmpty()
+            if (pkg.isEmpty()) return false
+            if (pkg in YOUTUBE_PACKAGES) return true
+            return pkg.contains("youtube") && !pkg.contains("music")
+        }
+
+        internal fun isTransientSystemWindowPackage(packageName: String?): Boolean {
+            val pkg = packageName?.trim()?.lowercase().orEmpty()
+            if (pkg.isEmpty()) return true
+            return pkg == "com.android.systemui" ||
+                pkg == "com.google.android.permissioncontroller" ||
+                pkg == "com.android.packageinstaller" ||
+                pkg == "com.samsung.android.app.cocktailbarservice" ||
+                pkg.contains("inputmethod") ||
+                pkg.contains("honeyboard") ||
+                pkg.contains("gboard") ||
+                pkg.contains("swiftkey") ||
+                pkg.contains("keyboard")
+        }
 
         fun openAccessibilitySettings(context: Context) {
             val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {

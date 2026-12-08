@@ -139,7 +139,6 @@ import com.example.core.projection.AppMode
 import com.example.core.projection.CarLifeUiLayoutPreferences
 import com.example.core.projection.CarLifeViewportCalculator
 import com.example.core.projection.MediaProjectionTokenStore
-import com.example.core.projection.MirrorVideoScaleMode
 import com.example.core.projection.ScreenKeepAliveManager
 import com.example.core.projection.CockpitProjectionManager
 import com.example.core.projection.ScreenKeepAlivePreferences
@@ -156,7 +155,6 @@ import com.example.feature.cockpit.CockpitUiStateController
 import com.example.feature.cockpit.MediaPlayerController
 import com.example.feature.cockpit.MediaState
 import com.example.protocol.carlife.CarLifeChannel
-import com.example.ui.components.CarLifeSystemControlBar
 import com.example.ui.guide.SetupGuideScreen
 import com.example.ui.settings.ExperimentalModeSettingsCard
 import com.example.ui.settings.MirroringQuickTuningCard
@@ -275,6 +273,25 @@ class MainActivity : ComponentActivity() {
                 isUsbConnected = isUsbConnected,
                 isStreamingOrProjecting = isStreamingOrProjecting
             )
+
+            val a11yEnabled by CarLifeAccessibilityService.isServiceEnabled.collectAsStateWithLifecycle()
+            val a11yYouTube by CarLifeAccessibilityService.isYouTubeForegroundActive.collectAsStateWithLifecycle()
+            val mediaState by MediaPlayerController.mediaState.collectAsStateWithLifecycle()
+            val isYouTubeActive = if (a11yEnabled) {
+                a11yYouTube
+            } else {
+                MediaPlayerController.isYouTubePlayingFallback(mediaState, a11yServiceEnabled = false)
+            }
+
+            LaunchedEffect(keepAliveConfig.allowYouTubeRotation, isYouTubeActive) {
+                val targetOrientation = ScreenKeepAliveManager.resolveActivityScreenOrientation(
+                    config = keepAliveConfig,
+                    isYouTubeActive = isYouTubeActive
+                )
+                if (requestedOrientation != targetOrientation) {
+                    requestedOrientation = targetOrientation
+                }
+            }
 
             LaunchedEffect(isUsbConnected, isStreamingOrProjecting, shouldFillCutout) {
                 applyDisplayCutoutOnUsbState(
@@ -819,9 +836,18 @@ fun CarLifeBridgeApp(
     val effectiveSelectedTab = if (isMirrorOnly && selectedTab == 0) 1 else selectedTab
     var showSetupGuide by rememberSaveable { mutableStateOf(false) }
 
-    var configuredWidth by rememberSaveable { mutableIntStateOf(1280) }
-    var configuredHeight by rememberSaveable { mutableIntStateOf(720) }
-    var configuredBitrateKbps by rememberSaveable { mutableIntStateOf(2000) }
+    var configuredWidth by rememberSaveable { mutableIntStateOf(runtimeState.configuredWidth) }
+    var configuredHeight by rememberSaveable { mutableIntStateOf(runtimeState.configuredHeight) }
+    var configuredBitrateKbps by rememberSaveable { mutableIntStateOf(runtimeState.configuredBitrateBps / 1_000) }
+    LaunchedEffect(
+        runtimeState.configuredWidth,
+        runtimeState.configuredHeight,
+        runtimeState.configuredBitrateBps
+    ) {
+        configuredWidth = runtimeState.configuredWidth
+        configuredHeight = runtimeState.configuredHeight
+        configuredBitrateKbps = runtimeState.configuredBitrateBps / 1_000
+    }
 
     var checklistStatus by remember {
         mutableStateOf(
@@ -890,11 +916,7 @@ fun CarLifeBridgeApp(
             )
             checklistStatus = latest
             permissionsSnapshot = latestPerms
-            // Avoid unnecessary 1s Binder IPC polling when setup is complete and user is on Launcher/Settings tabs
-            if (selectedTab != 1 && latest.allPrerequisitesReady && latestPerms.allGranted) {
-                break
-            }
-            delay(if (selectedTab == 1) 1_000L else 3_000L)
+            delay(if (selectedTab == 1) 1_000L else 5_000L)
         }
     }
 
@@ -1003,61 +1025,6 @@ fun CarLifeBridgeApp(
                     }
                 }
             }
-        },
-        bottomBar = {
-            val barHeightDp = CarLifeViewportCalculator
-                .computeControlBarHeightPx(configuration.screenHeightDp)
-                .dp
-            CarLifeSystemControlBar(
-                onMicClick = {
-                    runCatching {
-                        val voiceIntent = Intent(Intent.ACTION_VOICE_COMMAND).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        }
-                        context.startActivity(voiceIntent)
-                    }
-                },
-                onRecentsClick = {
-                    if (runtimeState.appMode == AppMode.SHIZUKU_COCKPIT) {
-                        CarLifeShizukuManager.sendKeyEventAsync(
-                            KeyEvent.KEYCODE_APP_SWITCH,
-                            runtimeState.projectionStats.virtualDisplayId
-                        )
-                    } else {
-                        CarLifeAccessibilityService.instance?.performRecentsAction()
-                    }
-                },
-                onHomeClick = {
-                    selectedTab = defaultTab
-                    CockpitUiStateController.showGrid()
-                    when (runtimeState.appMode) {
-                        AppMode.SHIZUKU_COCKPIT -> CarLifeShizukuManager.sendKeyEventAsync(
-                            KeyEvent.KEYCODE_HOME,
-                            runtimeState.projectionStats.virtualDisplayId
-                        )
-                        AppMode.MIRRORING -> CarLifeAccessibilityService.instance?.performHomeAction()
-                        AppMode.COCKPIT -> Unit
-                    }
-                },
-                onBackClick = {
-                    if (effectiveSelectedTab == 0) {
-                        if (!CockpitUiStateController.handleCockpitBack()) {
-                            if (runtimeState.appMode == AppMode.SHIZUKU_COCKPIT) {
-                                CarLifeShizukuManager.sendKeyEventAsync(
-                                    KeyEvent.KEYCODE_BACK,
-                                    runtimeState.projectionStats.virtualDisplayId
-                                )
-                            } else {
-                                CarLifeAccessibilityService.instance?.performBackAction()
-                            }
-                        }
-                    } else {
-                        selectedTab = defaultTab
-                    }
-                },
-                barHeight = barHeightDp,
-                respectNavigationBarInsets = true
-            )
         }
     ) { innerPadding ->
         BoxWithConstraints(
@@ -1291,9 +1258,7 @@ fun CarLifeBridgeApp(
                             val bps = kbps * 1_000
                             val w = runtimeState.configuredWidth
                             val h = runtimeState.configuredHeight
-                            BridgeTelemetryBus.updateState {
-                                it.copy(configuredBitrateBps = bps)
-                            }
+                            BridgeTelemetryBus.setBitratePreference(bps, context)
                             CarLifeLauncherRepository.markLauncherActiveOnDisplay(
                                 displayId = runtimeState.projectionStats.virtualDisplayId,
                                 width = w,
@@ -2782,10 +2747,10 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
                                 color = colorScheme.onSurface
                             )
                             Text(
-                                text = if (isMirrorOnly) {
-                                    "Оформление VW MIB3 и область камеры • Mirror Only"
-                                } else {
-                                    "Оформление VW MIB3 и отображение области выреза камеры"
+                                text = when {
+                                    isMirrorOnly -> "Оформление VW MIB3 и область камеры • Mirror Only"
+                                    activeAppMode == AppMode.MIRRORING -> "Оформление VW MIB3 и отображение области выреза камеры"
+                                    else -> "Оформление VW MIB3 и геометрия окна приложений"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = colorScheme.onSurfaceVariant
@@ -2946,60 +2911,62 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
                         )
                     }
 
-                    // Тумблер «Заполнять область выреза камеры при подключении USB»
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(colorScheme.background)
-                            .border(1.dp, colorScheme.outline, RoundedCornerShape(10.dp))
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(
+                    // Тумблер «Заполнять область выреза камеры при подключении USB» (только для режима Зеркало)
+                    if (activeAppMode == AppMode.MIRRORING) {
+                        Row(
                             modifier = Modifier
-                                .weight(1f)
-                                .padding(end = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(colorScheme.background)
+                                .border(1.dp, colorScheme.outline, RoundedCornerShape(10.dp))
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = "Заполнять область выреза камеры при подключении USB",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = colorScheme.onSurface
-                            )
-                            Text(
-                                text = if (keepAliveConfig.fillCameraCutoutOnUsb) {
-                                    "Вкл — расширяет окно на вырез камеры при активном USB"
-                                } else {
-                                    "Выкл (рекомендуется) — базовое полотно 1 280 × 720 без выреза камеры (notch cutout)"
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "Заполнять область выреза камеры при подключении USB",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = colorScheme.onSurface
+                                )
+                                Text(
+                                    text = if (keepAliveConfig.fillCameraCutoutOnUsb) {
+                                        "Вкл — расширяет окно на вырез камеры при активном USB"
+                                    } else {
+                                        "Выкл (рекомендуется) — базовое полотно 1 280 × 720 без выреза камеры (notch cutout)"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = keepAliveConfig.fillCameraCutoutOnUsb,
+                                onCheckedChange = { enabled ->
+                                    ScreenKeepAlivePreferences.updateConfig(context) {
+                                        it.copy(fillCameraCutoutOnUsb = enabled)
+                                    }
+                                    if (state.isServiceRunning) {
+                                        val updateIntent = Intent(context, BridgeForegroundService::class.java).apply {
+                                            action = BridgeForegroundService.ACTION_UPDATE_SCREEN_KEEP_ALIVE
+                                        }
+                                        safeStartService(context, updateIntent)
+                                    }
                                 },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colorScheme.onSurfaceVariant
+                                modifier = Modifier.testTag("fill_camera_cutout_usb_switch"),
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = colorScheme.onPrimary,
+                                    checkedTrackColor = colorScheme.primary,
+                                    uncheckedThumbColor = colorScheme.onSurfaceVariant,
+                                    uncheckedTrackColor = colorScheme.surfaceVariant
+                                )
                             )
                         }
-                        Switch(
-                            checked = keepAliveConfig.fillCameraCutoutOnUsb,
-                            onCheckedChange = { enabled ->
-                                ScreenKeepAlivePreferences.updateConfig(context) {
-                                    it.copy(fillCameraCutoutOnUsb = enabled)
-                                }
-                                if (state.isServiceRunning) {
-                                    val updateIntent = Intent(context, BridgeForegroundService::class.java).apply {
-                                        action = BridgeForegroundService.ACTION_UPDATE_SCREEN_KEEP_ALIVE
-                                    }
-                                    safeStartService(context, updateIntent)
-                                }
-                            },
-                            modifier = Modifier.testTag("fill_camera_cutout_usb_switch"),
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = colorScheme.onPrimary,
-                                checkedTrackColor = colorScheme.primary,
-                                uncheckedThumbColor = colorScheme.onSurfaceVariant,
-                                uncheckedTrackColor = colorScheme.surfaceVariant
-                            )
-                        )
                     }
 
                     // Раздел «Кнопки на руле» — инверсия треков Вперёд / Назад (0x00060008)
@@ -3623,7 +3590,8 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
                         activeAppMode = activeAppMode,
                         configuredWidth = configuredWidth,
                         configuredHeight = configuredHeight,
-                        onNotifyServiceConfigChanged = notifyServiceConfigChanged
+                        onNotifyServiceConfigChanged = notifyServiceConfigChanged,
+                        onOpenConnectionTab = onOpenConnectionTab
                     )
                 }
 
@@ -4046,10 +4014,8 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
             }
         }
 
-        // 6. Параметры видеопотока H.264 (разрешение, битрейт и 3 варианта масштабирования без полос и искажений)
+        // 6. Параметры видеопотока H.264 (разрешение и битрейт)
         item {
-            val keepAliveConfig by ScreenKeepAlivePreferences.config.collectAsStateWithLifecycle()
-            val selectedScaleMode = keepAliveConfig.videoScaleMode
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -4153,113 +4119,24 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
                         SelectableOptionButton(
                             label = "800 кбит/с",
                             selected = configuredBitrateKbps == 800,
-                            testTag = "bitrate_2m_btn",
+                            testTag = "bitrate_800k_btn",
                             onClick = { onSelectBitrate(800) },
                             modifier = Modifier.weight(1f)
                         )
                         SelectableOptionButton(
                             label = "1 200 кбит/с",
                             selected = configuredBitrateKbps == 1200,
-                            testTag = "bitrate_4m_btn",
+                            testTag = "bitrate_1200k_btn",
                             onClick = { onSelectBitrate(1200) },
                             modifier = Modifier.weight(1f)
                         )
                         SelectableOptionButton(
                             label = "2 000 кбит/с",
                             selected = configuredBitrateKbps == 2000,
-                            testTag = "bitrate_6m_btn",
+                            testTag = "bitrate_2000k_btn",
                             onClick = { onSelectBitrate(2000) },
                             modifier = Modifier.weight(1f)
                         )
-                    }
-
-                    HorizontalDivider(
-                        thickness = 1.dp,
-                        color = colorScheme.outline.copy(alpha = 0.5f)
-                    )
-
-                    Text(
-                        text = "Масштабирование экрана на ГУ (2 варианта без растягивания)",
-                        style = MaterialTheme.typography.labelMedium.tabular(),
-                        color = colorScheme.onSurfaceVariant
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        MirrorVideoScaleMode.entries.forEach { scaleOption ->
-                            SelectableOptionButton(
-                                label = scaleOption.shortTitle,
-                                selected = selectedScaleMode == scaleOption,
-                                testTag = "video_scale_mode_${scaleOption.id}_btn",
-                                onClick = {
-                                    ScreenKeepAlivePreferences.updateConfig(context) {
-                                        it.copy(videoScaleMode = scaleOption)
-                                    }
-                                    val updateIntent = Intent(context, BridgeForegroundService::class.java).apply {
-                                        action = BridgeForegroundService.ACTION_UPDATE_SCREEN_KEEP_ALIVE
-                                    }
-                                    safeStartService(context, updateIntent)
-                                },
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    }
-
-                    Surface(
-                        color = colorScheme.background,
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, colorScheme.outline)
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                text = selectedScaleMode.fullTitle,
-                                style = MaterialTheme.typography.labelLarge.copy(
-                                    fontWeight = FontWeight.SemiBold
-                                ),
-                                color = vw.accentBlue,
-                                modifier = Modifier.testTag("video_scale_mode_active_title")
-                            )
-                            Text(
-                                text = selectedScaleMode.description,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colorScheme.onSurfaceVariant,
-                                modifier = Modifier.testTag("video_scale_mode_active_desc")
-                            )
-
-                            if (selectedScaleMode == MirrorVideoScaleMode.FIT_NATIVE &&
-                                activeAppMode == AppMode.MIRRORING &&
-                                !AppEditionConfig.isMirrorOnly
-                            ) {
-                                OutlinedButton(
-                                    onClick = {
-                                        BridgeTelemetryBus.setAppMode(AppMode.COCKPIT, context)
-                                        val modeIntent = Intent(context, BridgeForegroundService::class.java).apply {
-                                            action = BridgeForegroundService.ACTION_SET_APP_MODE
-                                            putExtra(BridgeForegroundService.EXTRA_APP_MODE, AppMode.COCKPIT.id)
-                                        }
-                                        safeStartService(context, modeIntent)
-                                    },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 42.dp)
-                                        .testTag("switch_to_cockpit_from_scale_btn"),
-                                    shape = RoundedCornerShape(10.dp)
-                                ) {
-                                    Text(
-                                        text = "Включить режим «Кокпит» (нативный экран ГУ без полос)",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
-                            }
-                        }
                     }
                 }
             }

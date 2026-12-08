@@ -137,19 +137,23 @@ fun VwCockpitLeftPanel(
         border = BorderStroke(1.dp, colorScheme.outline)
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-            val isCompactHeight = maxHeight < 520.dp
-            val isVeryCompactHeight = maxHeight < 410.dp
-            val isNarrowPanel = panelWidthDp < 225
-            val outerPadH = if (isNarrowPanel) 6.dp else 10.dp
+            val isCompactHeight = maxHeight < 600.dp
+            val isVeryCompactHeight = maxHeight < 420.dp
+            val isNarrowPanel = panelWidthDp < 235
+            val outerPadH = if (isNarrowPanel) 8.dp else 10.dp
             val outerPadV = if (isCompactHeight) 8.dp else 12.dp
-            val blockGap = if (isCompactHeight) 6.dp else 8.dp
+            val blockGap = if (isVeryCompactHeight) 4.dp else if (isCompactHeight) 6.dp else 8.dp
             val clockSize = when {
                 isVeryCompactHeight -> 24.sp
                 isCompactHeight -> 28.sp
                 else -> 34.sp
             }
-            val themeBtnSize = if (isCompactHeight) 40.dp else 48.dp
-            val navKeyHeight = if (isCompactHeight) 42.dp else 48.dp
+            val themeBtnSize = if (isCompactHeight) 44.dp else 48.dp
+            val navKeyHeight = when {
+                isNarrowPanel -> 48.dp
+                isCompactHeight -> 44.dp
+                else -> 48.dp
+            }
 
             Column(
                 modifier = Modifier
@@ -253,7 +257,7 @@ fun VwCockpitLeftPanel(
                     Column(verticalArrangement = Arrangement.spacedBy(blockGap)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(if (isNarrowPanel) 4.dp else 6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(if (isNarrowPanel) 6.dp else 8.dp)
                         ) {
                             VwDockNavKey(
                                 label = "Домой",
@@ -286,13 +290,13 @@ fun VwCockpitLeftPanel(
                             testTag = "dock_map_button",
                             onClick = onMapClick,
                             compact = false,
-                            keyHeight = navKeyHeight,
+                            keyHeight = if (isCompactHeight) 46.dp else 48.dp,
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
                 }
 
-                Spacer(modifier = Modifier.height(blockGap))
+                Spacer(modifier = Modifier.height(if (isCompactHeight) 8.dp else 10.dp))
 
                 // 3. Bottom block: Compact VW MIB3 Music Player Widget (never collides with top block)
                 VwCompactMediaPlayerWidget(
@@ -302,7 +306,8 @@ fun VwCockpitLeftPanel(
                     onPreviousTrack = onPreviousTrack,
                     onRequestNotificationAccess = onRequestNotificationAccess,
                     showGrantAccessCta = !isFloatingOverlay && !mediaState.hasNotificationAccess,
-                    compact = isCompactHeight
+                    compact = isCompactHeight,
+                    extraNarrow = isNarrowPanel
                 )
             }
         }
@@ -325,30 +330,10 @@ internal fun VwDockNavKey(
     val containerColor = if (active) colorScheme.primary else colorScheme.surfaceVariant
     val contentColor = if (active) colorScheme.onPrimary else colorScheme.onSurface
     val borderColor = if (active) colorScheme.primary else colorScheme.outline
-    val innerPadH = when {
-        extraNarrow -> 2.dp
-        compact -> 4.dp
-        else -> 8.dp
-    }
-    val iconSize = when {
-        extraNarrow -> 13.dp
-        compact -> 15.dp
-        else -> 18.dp
-    }
-    val iconGap = when {
-        extraNarrow -> 2.dp
-        compact -> 4.dp
-        else -> 6.dp
-    }
-    val textSize = when {
-        extraNarrow -> 11.sp
-        compact -> 12.sp
-        else -> 13.5.sp
-    }
 
     Surface(
         modifier = modifier
-            .height(keyHeight)
+            .heightIn(min = keyHeight)
             .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
             .testTag(testTag),
@@ -356,33 +341,69 @@ internal fun VwDockNavKey(
         shape = RoundedCornerShape(10.dp),
         border = BorderStroke(1.dp, borderColor)
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = innerPadH),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = label,
-                tint = contentColor,
-                modifier = Modifier.size(iconSize)
-            )
-            Spacer(modifier = Modifier.width(iconGap))
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelLarge.copy(
-                    fontFamily = FontFamily.SansSerif,
-                    fontSize = textSize,
-                    letterSpacing = if (extraNarrow) (-0.2).sp else 0.sp,
-                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
-                ),
-                color = contentColor,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis
-            )
+        if (extraNarrow && compact) {
+            // Stack icon above label on narrow sidebars (e.g. 200dp at 200dpi) so «Домой» / «Назад» never truncate
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 5.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = contentColor,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontFamily = FontFamily.SansSerif,
+                        fontSize = 11.5.sp,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
+                    ),
+                    color = contentColor,
+                    maxLines = 1,
+                    softWrap = false,
+                    textAlign = TextAlign.Center
+                )
+            }
+        } else {
+            val innerPadH = if (compact) 6.dp else 8.dp
+            val iconSize = if (compact) 16.dp else 18.dp
+            val iconGap = if (compact) 4.dp else 6.dp
+            val textSize = if (compact) 12.sp else 13.5.sp
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(keyHeight)
+                    .padding(horizontal = innerPadH),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = contentColor,
+                    modifier = Modifier.size(iconSize)
+                )
+                Spacer(modifier = Modifier.width(iconGap))
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontFamily = FontFamily.SansSerif,
+                        fontSize = textSize,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
+                    ),
+                    color = contentColor,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }
@@ -400,13 +421,14 @@ fun VwCompactMediaPlayerWidget(
     onRequestNotificationAccess: () -> Unit = {},
     showGrantAccessCta: Boolean = false,
     compact: Boolean = false,
+    extraNarrow: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val vw = MaterialTheme.vwColors
-    val coverSize = if (compact) 36.dp else 42.dp
-    val sideBtnSize = if (compact) 42.dp else 48.dp
-    val playBtnSize = if (compact) 46.dp else 52.dp
+    val coverSize = if (compact || extraNarrow) 34.dp else 40.dp
+    val visualSideBtnSize = if (compact || extraNarrow) 38.dp else 42.dp
+    val visualPlayBtnSize = if (compact || extraNarrow) 42.dp else 46.dp
 
     Surface(
         modifier = modifier
@@ -428,7 +450,7 @@ fun VwCompactMediaPlayerWidget(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = if (compact) 8.dp else 10.dp, vertical = if (compact) 8.dp else 10.dp),
+                    .padding(horizontal = if (compact || extraNarrow) 8.dp else 10.dp, vertical = if (compact) 8.dp else 10.dp),
                 verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp)
             ) {
                 Row(
@@ -458,12 +480,15 @@ fun VwCompactMediaPlayerWidget(
                                 imageVector = CockpitIcons.MusicNote,
                                 contentDescription = "Медиаплеер",
                                 tint = colorScheme.primary,
-                                modifier = Modifier.size(if (compact) 18.dp else 22.dp)
+                                modifier = Modifier.size(if (compact) 18.dp else 20.dp)
                             )
                         }
                     }
 
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(1.dp)
+                    ) {
                         Text(
                             text = mediaState.playerAppTitle,
                             style = MaterialTheme.typography.labelSmall,
@@ -476,7 +501,7 @@ fun VwCompactMediaPlayerWidget(
                             style = MaterialTheme.typography.titleSmall.copy(
                                 fontFamily = FontFamily.SansSerif,
                                 fontWeight = FontWeight.SemiBold,
-                                fontSize = if (compact) 12.5.sp else 14.sp
+                                fontSize = if (compact || extraNarrow) 12.sp else 13.5.sp
                             ),
                             color = colorScheme.onSurface,
                             maxLines = 1,
@@ -516,64 +541,92 @@ fun VwCompactMediaPlayerWidget(
                     }
                 }
 
-                // 3 non-overlapping circular transport buttons strictly aligned inside card width
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(colorScheme.outline.copy(alpha = 0.4f))
+                )
+
+                // 3 non-overlapping circular transport buttons: 48dp min touch boxes holding cleanly separated circular pills
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Surface(
-                        onClick = onPreviousTrack,
+                    Box(
                         modifier = Modifier
-                            .size(sideBtnSize)
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(onClick = onPreviousTrack)
                             .testTag("media_prev_button"),
-                        shape = CircleShape,
-                        color = colorScheme.surface,
-                        border = BorderStroke(1.dp, colorScheme.outline)
+                        contentAlignment = Alignment.Center
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
+                        Box(
+                            modifier = Modifier
+                                .size(visualSideBtnSize)
+                                .clip(CircleShape)
+                                .background(colorScheme.surface)
+                                .border(1.dp, colorScheme.outline, CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
                             Icon(
                                 imageVector = CockpitIcons.SkipPrevious,
                                 contentDescription = "Предыдущий трек",
                                 tint = colorScheme.onSurface,
-                                modifier = Modifier.size(if (compact) 18.dp else 22.dp)
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
 
-                    Surface(
-                        onClick = onPlayPause,
+                    Box(
                         modifier = Modifier
-                            .size(playBtnSize)
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(onClick = onPlayPause)
                             .testTag("media_play_pause_button"),
-                        shape = CircleShape,
-                        color = colorScheme.primary
+                        contentAlignment = Alignment.Center
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
+                        Box(
+                            modifier = Modifier
+                                .size(visualPlayBtnSize)
+                                .clip(CircleShape)
+                                .background(colorScheme.primary),
+                            contentAlignment = Alignment.Center
+                        ) {
                             Icon(
                                 imageVector = if (mediaState.isPlaying) CockpitIcons.Pause else Icons.Default.PlayArrow,
                                 contentDescription = "Воспроизвести или пауза",
                                 tint = colorScheme.onPrimary,
-                                modifier = Modifier.size(if (compact) 22.dp else 26.dp)
+                                modifier = Modifier.size(22.dp)
                             )
                         }
                     }
 
-                    Surface(
-                        onClick = onNextTrack,
+                    Box(
                         modifier = Modifier
-                            .size(sideBtnSize)
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(onClick = onNextTrack)
                             .testTag("media_next_button"),
-                        shape = CircleShape,
-                        color = colorScheme.surface,
-                        border = BorderStroke(1.dp, colorScheme.outline)
+                        contentAlignment = Alignment.Center
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
+                        Box(
+                            modifier = Modifier
+                                .size(visualSideBtnSize)
+                                .clip(CircleShape)
+                                .background(colorScheme.surface)
+                                .border(1.dp, colorScheme.outline, CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
                             Icon(
                                 imageVector = CockpitIcons.SkipNext,
                                 contentDescription = "Следующий трек",
                                 tint = colorScheme.onSurface,
-                                modifier = Modifier.size(if (compact) 18.dp else 22.dp)
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }

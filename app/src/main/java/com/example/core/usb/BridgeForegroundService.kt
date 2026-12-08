@@ -30,6 +30,7 @@ import com.example.core.audio.CarLifeAudioCaptureManager
 import com.example.core.carlife.CarLifeHardKeyPacket
 import com.example.core.carlife.CarLifeTouchPacket
 import com.example.core.config.AppEditionConfig
+import com.example.core.input.CarLifeAccessibilityService
 import com.example.core.input.TouchSettingsPreferences
 import com.example.core.projection.AppMode
 import com.example.core.projection.AppModePreferences
@@ -71,6 +72,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -164,12 +166,25 @@ object BridgeTelemetryBus {
 
     private var logSequence = 0L
 
-    fun setHandshakeTestProfile(profile: HandshakeTestProfile) {
+    fun setHandshakeTestProfile(profile: HandshakeTestProfile, context: Context? = null) {
+        if (context != null) {
+            VideoResolutionPreferences.saveHandshakeProfileId(context, profile.id)
+        }
         _runtimeState.update {
             it.copy(
                 handshakeTestProfile = profile,
                 lastProtocolEvent = "Профиль 0x00018001 выбран: ${profile.shortTitle}"
             )
+        }
+    }
+
+    fun setBitratePreference(bitrateBps: Int, context: Context? = null) {
+        val safeBps = bitrateBps.coerceIn(400_000, 12_000_000)
+        if (context != null) {
+            VideoResolutionPreferences.saveBitrateBps(context, safeBps)
+        }
+        _runtimeState.update {
+            it.copy(configuredBitrateBps = safeBps)
         }
     }
 
@@ -183,12 +198,20 @@ object BridgeTelemetryBus {
         val savedAutoRes = VideoResolutionPreferences.isAutoHuResolution(context)
         val savedManualW = VideoResolutionPreferences.loadManualWidth(context)
         val savedManualH = VideoResolutionPreferences.loadManualHeight(context)
+        val savedBitrateBps = VideoResolutionPreferences.loadBitrateBps(context)
+        val savedNestedHeader = VideoResolutionPreferences.loadNestedVideoHeader(context)
+        val savedProfile = HandshakeTestProfile.fromId(
+            VideoResolutionPreferences.loadHandshakeProfileId(context)
+        )
         applyAppModeState(saved, eventNote = "Восстановлен режим: ${saved.title}")
         _runtimeState.update {
             it.copy(
                 isAutoHuResolution = savedAutoRes,
                 configuredWidth = if (savedAutoRes) it.configuredWidth else savedManualW,
                 configuredHeight = if (savedAutoRes) it.configuredHeight else savedManualH,
+                configuredBitrateBps = savedBitrateBps,
+                useNestedVideoMsgHeader = savedNestedHeader,
+                handshakeTestProfile = savedProfile,
                 controlSession = it.controlSession.copy(
                     isAutoHuResolution = savedAutoRes,
                     negotiatedVideoWidth = if (savedAutoRes) it.controlSession.negotiatedVideoWidth else savedManualW,
@@ -489,6 +512,9 @@ object VideoResolutionPreferences {
     private const val KEY_AUTO_HU_RESOLUTION = "auto_hu_resolution"
     private const val KEY_MANUAL_WIDTH = "manual_width"
     private const val KEY_MANUAL_HEIGHT = "manual_height"
+    private const val KEY_BITRATE_BPS = "configured_bitrate_bps"
+    private const val KEY_NESTED_VIDEO_HEADER = "use_nested_video_header"
+    private const val KEY_HANDSHAKE_PROFILE_ID = "handshake_test_profile_id"
 
     fun isAutoHuResolution(context: Context): Boolean =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -503,6 +529,40 @@ object VideoResolutionPreferences {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .getInt(KEY_MANUAL_HEIGHT, 720)
             .coerceIn(272, 2160)
+
+    fun loadBitrateBps(context: Context): Int =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getInt(KEY_BITRATE_BPS, 2_000_000)
+            .coerceIn(400_000, 12_000_000)
+
+    fun saveBitrateBps(context: Context, bitrateBps: Int) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putInt(KEY_BITRATE_BPS, bitrateBps.coerceIn(400_000, 12_000_000))
+            .apply()
+    }
+
+    fun loadNestedVideoHeader(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_NESTED_VIDEO_HEADER, true)
+
+    fun saveNestedVideoHeader(context: Context, useNested: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_NESTED_VIDEO_HEADER, useNested)
+            .apply()
+    }
+
+    fun loadHandshakeProfileId(context: Context): Int =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getInt(KEY_HANDSHAKE_PROFILE_ID, HandshakeTestProfile.TEST_4_AUDIO_VIDEO_NO_SCREEN.id)
+
+    fun saveHandshakeProfileId(context: Context, profileId: Int) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putInt(KEY_HANDSHAKE_PROFILE_ID, profileId)
+            .apply()
+    }
 
     fun save(context: Context, isAuto: Boolean, manualWidth: Int, manualHeight: Int) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -595,6 +655,9 @@ class BridgeForegroundService : Service() {
     private var hasSentMdInfoInSession: Boolean = false
 
     @Volatile
+    private var hasSentEncoderInitDoneInSession: Boolean = false
+
+    @Volatile
     private var hasSentAudioInitInSession: Boolean = false
 
     @Volatile
@@ -622,6 +685,9 @@ class BridgeForegroundService : Service() {
 
     @Volatile
     private var lastSyncedKeepAliveTuple: Triple<Boolean, Boolean, Boolean>? = null
+
+    @Volatile
+    private var lastSyncedYouTubeActive: Boolean = false
 
     private var autoTestJob: kotlinx.coroutines.Job? = null
     private val isMediaProjectionFgsActive = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -930,6 +996,8 @@ class BridgeForegroundService : Service() {
         isAutoHuResolution = initialRuntime.isAutoHuResolution
         activeWidth = initialRuntime.configuredWidth
         activeHeight = initialRuntime.configuredHeight
+        activeBitrateBps = initialRuntime.configuredBitrateBps
+        controlStateMachine.handshakeTestProfile = initialRuntime.handshakeTestProfile
         controlStateMachine.useAutoHuResolution = isAutoHuResolution
         controlStateMachine.setPreferredResolution(activeWidth, activeHeight)
         controlStateMachine.setAutoHuResolution(isAutoHuResolution)
@@ -1164,6 +1232,27 @@ class BridgeForegroundService : Service() {
             }
         }
 
+        // Observe YouTube foreground / active playback state for allowYouTubeRotation policy
+        serviceScope.launch {
+            combine(
+                CarLifeAccessibilityService.isServiceEnabled,
+                CarLifeAccessibilityService.isYouTubeForegroundActive,
+                MediaPlayerController.mediaState,
+                ScreenKeepAlivePreferences.config
+            ) { a11yEnabled, a11yYouTube, mediaState, _ ->
+                if (a11yEnabled) {
+                    a11yYouTube
+                } else {
+                    MediaPlayerController.isYouTubePlayingFallback(mediaState, a11yServiceEnabled = false)
+                }
+            }.collect { ytActive ->
+                if (lastSyncedYouTubeActive != ytActive) {
+                    lastSyncedYouTubeActive = ytActive
+                    screenKeepAliveManager.setYouTubeActive(ytActive)
+                }
+            }
+        }
+
         // Observe Audio Capture stats (Channel 0x0003)
         serviceScope.launch {
             audioCaptureManager.stats.collect { audioStats ->
@@ -1223,6 +1312,7 @@ class BridgeForegroundService : Service() {
                     UsbTransportState.Disconnected -> {
                         activeHandshakeSessionTimestampMs = -1L
                         hasSentMdInfoInSession = false
+                        hasSentEncoderInitDoneInSession = false
                         hasSentAudioInitInSession = false
                         setVideoStreamingReady(false)
                         resetVideoLogFlags()
@@ -1231,6 +1321,7 @@ class BridgeForegroundService : Service() {
                         audioCaptureManager.restorePhoneSpeakerVolume()
                         if (newState is UsbTransportState.Disconnected || newState is UsbTransportState.Connecting) {
                             controlStateMachine.reset()
+                            controlStateMachine.setAutoHuResolution(isAutoHuResolution)
                             controlStateMachine.setPreferredResolution(activeWidth, activeHeight)
                         }
                         BridgeTelemetryBus.updateState { current ->
@@ -1427,6 +1518,7 @@ class BridgeForegroundService : Service() {
                 }
                 val bitrate = intent.getIntExtra(EXTRA_BITRATE, activeBitrateBps).coerceIn(400_000, 12_000_000)
                 activeBitrateBps = bitrate
+                VideoResolutionPreferences.saveBitrateBps(applicationContext, bitrate)
                 isAutoHuResolution = requestedAuto
 
                 val targetWidth: Int
@@ -1732,6 +1824,7 @@ class BridgeForegroundService : Service() {
                     !CarLifeFrameCodec.useNestedVideoMsgHeader
                 }
                 CarLifeFrameCodec.useNestedVideoMsgHeader = newMode
+                VideoResolutionPreferences.saveNestedVideoHeader(applicationContext, newMode)
                 resetVideoLogFlags()
                 if (isVideoChannelReadyForStreaming) {
                     projectionManager.requestInstantIdrKeyFrame()
@@ -1797,7 +1890,7 @@ class BridgeForegroundService : Service() {
                 )
                 val profile = HandshakeTestProfile.fromId(profileId)
                 controlStateMachine.handshakeTestProfile = profile
-                BridgeTelemetryBus.setHandshakeTestProfile(profile)
+                BridgeTelemetryBus.setHandshakeTestProfile(profile, applicationContext)
             }
 
             ACTION_START_AUTO_TEST -> {
@@ -1919,15 +2012,23 @@ class BridgeForegroundService : Service() {
             CarLifeShizukuManager.setMirrorDensityOverrideEnabledAsync(false)
         }
 
+        val a11yEnabled = CarLifeAccessibilityService.isServiceEnabled.value
+        val youtubeActive = if (a11yEnabled) {
+            CarLifeAccessibilityService.isYouTubeForegroundActive.value
+        } else {
+            MediaPlayerController.isYouTubePlayingFallback(a11yServiceEnabled = false)
+        }
         val currentTuple = Triple(true, usbConnected, mirroringMode)
-        if (!force && lastSyncedKeepAliveTuple == currentTuple) {
+        if (!force && lastSyncedKeepAliveTuple == currentTuple && lastSyncedYouTubeActive == youtubeActive) {
             return
         }
         lastSyncedKeepAliveTuple = currentTuple
+        lastSyncedYouTubeActive = youtubeActive
         screenKeepAliveManager.updateSessionState(
             isSessionActive = true,
             isUsbConnected = usbConnected,
-            isMirroringMode = mirroringMode
+            isMirroringMode = mirroringMode,
+            isYouTubeActive = youtubeActive
         )
     }
 
@@ -1999,6 +2100,7 @@ class BridgeForegroundService : Service() {
                     cmd?.serviceType == CarLifeMsgType.MSG_CMD_HU_PROTOCOL_VERSION_ALT
                 ) {
                     hasSentAudioInitInSession = false
+                    hasSentEncoderInitDoneInSession = false
                 }
 
                 // Send mandatory Audio-Init (0x0003 & 0x0004) BEFORE INIT_DONE/START_DONE if HU explicitly sent VIDEO_INIT/START
@@ -2044,16 +2146,20 @@ class BridgeForegroundService : Service() {
                         activeHandshakeSessionTimestampMs = connectedState?.connectedAtEpochMs ?: System.currentTimeMillis()
                         if (activeProfile == HandshakeTestProfile.TEST_4_AUDIO_VIDEO_NO_SCREEN) {
                             hasSentMdInfoInSession = true
-                            triggerAutoVideoEncoderStart(
-                                reason = "Тест 4: Audio + Video + FG + ScreenOn",
-                                sendAudioInitIfNeeded = false,
-                                includeForegroundAndScreenOn = true
-                            )
+                            if (!hasSentEncoderInitDoneInSession) {
+                                hasSentEncoderInitDoneInSession = true
+                                triggerAutoVideoEncoderStart(
+                                    reason = "Тест 4: Audio + Video + FG + ScreenOn",
+                                    sendAudioInitIfNeeded = false,
+                                    includeForegroundAndScreenOn = true
+                                )
+                            }
                             setVideoStreamingReady(true)
                             projectionManager.unlockVideoChannelAndRequestSyncFrame()
                         } else {
                             // Tests 1-3: strictly wait for the next RX packet from the Head Unit without Audio, Video, FG, or ScreenOn.
                             hasSentMdInfoInSession = false
+                            hasSentEncoderInitDoneInSession = false
                             setVideoStreamingReady(false)
                         }
                     }
@@ -2062,14 +2168,20 @@ class BridgeForegroundService : Service() {
                         hasSentMdInfoInSession = true
                         if (activeProfile == HandshakeTestProfile.TEST_4_AUDIO_VIDEO_NO_SCREEN) {
                             // После 0x00018003 (HU_INFO) и отправки полного MD_INFO (0x00010004):
-                            // AUDIO_INIT (0x0003/0x0004) -> INIT_DONE (0x00010008) -> SCREEN_ON (0x00010018) ->
-                            // USERPRESENT (0x0001001A) -> FOREGROUND (0x0001001B) -> REQ_FG (0x00010038) -> 0x0002 + SYNC_FRAME.
-                            sendAudioMultiplexerInitPackets()
-                            triggerAutoVideoEncoderStart(
-                                reason = "Пост-HU_INFO (0x00018003): Audio + Video + FG + ScreenOn",
-                                sendAudioInitIfNeeded = false,
-                                includeForegroundAndScreenOn = true
-                            )
+                            // Отправляем AUDIO_INIT (если ещё не отправлен) и запускаем видео/FG/ScreenOn строго 1 раз за сессию.
+                            if (!hasSentAudioInitInSession) {
+                                sendAudioMultiplexerInitPackets()
+                            }
+                            if (!hasSentEncoderInitDoneInSession) {
+                                hasSentEncoderInitDoneInSession = true
+                                triggerAutoVideoEncoderStart(
+                                    reason = "Пост-HU_INFO (0x00018003): Audio + Video + FG + ScreenOn",
+                                    sendAudioInitIfNeeded = false,
+                                    includeForegroundAndScreenOn = true
+                                )
+                            } else if (isVideoChannelReadyForStreaming) {
+                                projectionManager.requestInstantIdrKeyFrame()
+                            }
                             setVideoStreamingReady(true)
                             projectionManager.unlockVideoChannelAndRequestSyncFrame()
                         } else if (isVideoChannelReadyForStreaming) {
@@ -2113,12 +2225,11 @@ class BridgeForegroundService : Service() {
                     CarLifeMsgType.MSG_CMD_VIDEO_ENCODER_START,
                     CarLifeMsgType.MSG_CMD_VIDEO_ENCODER_START_ALT,
                     CarLifeMsgType.MSG_CMD_VIDEO_ENCODER_START_LEGACY -> {
-                        // HU sent VIDEO_ENCODER_START: ensure encoder runs at negotiated dimensions,
-                        // open 0x0002 streaming gate immediately, and push SPS/PPS + IDR.
+                        // HU sent VIDEO_ENCODER_START: preserve negotiated dimensions when present
                         val negotiated = transition.updatedState
-                        val targetW = negotiated.negotiatedVideoWidth.coerceIn(480, 3840)
-                        val targetH = negotiated.negotiatedVideoHeight.coerceIn(272, 2160)
-                        val targetFps = negotiated.negotiatedFps.coerceIn(15, 60)
+                        val targetW = negotiated.negotiatedVideoWidth.takeIf { it in 480..3840 } ?: activeWidth
+                        val targetH = negotiated.negotiatedVideoHeight.takeIf { it in 272..2160 } ?: activeHeight
+                        val targetFps = negotiated.negotiatedFps.takeIf { it in 15..60 } ?: activeFps
                         activeWidth = targetW
                         activeHeight = targetH
                         activeFps = targetFps
@@ -2541,12 +2652,16 @@ class BridgeForegroundService : Service() {
         )
 
         fun startDefaultProjection(context: Context) {
+            val savedAuto = VideoResolutionPreferences.isAutoHuResolution(context)
+            val width = if (savedAuto) 1280 else VideoResolutionPreferences.loadManualWidth(context)
+            val height = if (savedAuto) 720 else VideoResolutionPreferences.loadManualHeight(context)
+            val bitrateBps = VideoResolutionPreferences.loadBitrateBps(context)
             val intent = Intent(context, BridgeForegroundService::class.java).apply {
                 action = ACTION_START_PROJECTION
-                putExtra(EXTRA_WIDTH, 1280)
-                putExtra(EXTRA_HEIGHT, 720)
+                putExtra(EXTRA_WIDTH, width)
+                putExtra(EXTRA_HEIGHT, height)
                 putExtra(EXTRA_FPS, 30)
-                putExtra(EXTRA_BITRATE, 2_000_000)
+                putExtra(EXTRA_BITRATE, bitrateBps)
             }
             runCatching {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

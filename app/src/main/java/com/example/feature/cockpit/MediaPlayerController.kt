@@ -334,6 +334,15 @@ object MediaPlayerController {
         }
     }
 
+    fun isYouTubePlayingFallback(
+        state: MediaState = _mediaState.value,
+        a11yServiceEnabled: Boolean = false
+    ): Boolean {
+        if (a11yServiceEnabled) return false
+        return state.isPlaying &&
+            com.example.core.input.CarLifeAccessibilityService.isYouTubePackage(state.packageName)
+    }
+
     @VisibleForTesting
     internal fun setStateForTesting(state: MediaState) {
         _mediaState.value = state

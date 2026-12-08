@@ -42,6 +42,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.core.config.AppEditionConfig
 import com.example.core.input.TouchSensitivityConfig
 import com.example.core.input.TouchSensitivityPreset
 import com.example.core.input.TouchSettingsPreferences
@@ -53,6 +54,7 @@ import com.example.core.projection.MirrorFitMode
 import com.example.core.projection.MirrorVideoScaleMode
 import com.example.core.projection.ScreenKeepAlivePreferences
 import com.example.core.projection.ScreenKeepAliveState
+import com.example.core.shizuku.CarLifeShizukuManager
 import com.example.ui.theme.formatDimensionsWithThousands
 import com.example.ui.theme.formatNumberWithMutedZeros
 import com.example.ui.theme.formatThousands
@@ -417,19 +419,6 @@ fun ScreenKeepAliveSettingsCard(
             )
 
             SettingsSwitchRow(
-                title = "Автоповорот экрана влево по USB",
-                subtitle = "Автоматически переворачивает экран влево (альбомно) при подключении USB-кабеля и возвращает обычное положение при отключении",
-                checked = config.autoRotateLeftOnUsb,
-                testTag = "screen_auto_rotate_left_switch",
-                onCheckedChange = { enabled ->
-                    ScreenKeepAlivePreferences.updateConfig(context) {
-                        it.copy(autoRotateLeftOnUsb = enabled)
-                    }
-                    onNotifyServiceConfigChanged()
-                }
-            )
-
-            SettingsSwitchRow(
                 title = "Не отключать Зеркалирование и звук при гашении",
                 subtitle = "Удерживает MediaProjection, H.264 и аудио 0x0003 в фоне (PARTIAL_WAKE_LOCK + Heartbeat) и мгновенно восстанавливает кадр",
                 checked = config.keepAliveOnScreenOff,
@@ -721,6 +710,7 @@ fun MirroringQuickTuningCard(
     configuredWidth: Int,
     configuredHeight: Int,
     onNotifyServiceConfigChanged: () -> Unit,
+    onOpenConnectionTab: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -728,6 +718,7 @@ fun MirroringQuickTuningCard(
     val vw = MaterialTheme.vwColors
     val layoutConfig by CarLifeUiLayoutPreferences.config.collectAsStateWithLifecycle()
     val keepAliveConfig by ScreenKeepAlivePreferences.config.collectAsStateWithLifecycle()
+    val shizukuStatus by CarLifeShizukuManager.status.collectAsStateWithLifecycle()
 
     val isMirroringMode = activeAppMode == AppMode.MIRRORING
     val effectiveDpi = CarLifeViewportCalculator.computeMirrorDensityDpi(
@@ -820,7 +811,7 @@ fun MirroringQuickTuningCard(
                     )
                     Text(
                         text = formatNumberWithMutedZeros(
-                            text = "Панель кнопок: ${formatThousands(geometry.controlBarRect.width)} × ${formatThousands(geometry.controlBarRect.height)} • Ориентация: ${if (keepAliveConfig.autoRotateLeftOnUsb) "Альбомная" else "Системная"}",
+                            text = "Экран 1 280 × 720 • Ориентация: ${if (keepAliveConfig.autoRotateLeftOnUsb) "Альбомная" else "Системная"} • Поворот YouTube: ${if (keepAliveConfig.allowYouTubeRotation) "Разрешён" else "Выкл"}",
                             normalColor = colorScheme.onSurfaceVariant,
                             mutedZeroColor = vw.textMuted
                         ),
@@ -907,9 +898,82 @@ fun MirroringQuickTuningCard(
                         }
                     }
                 }
+
+                if (!AppEditionConfig.isMirrorOnly) {
+                    val shizukuReady = shizukuStatus.isBinderAlive && shizukuStatus.hasPermission
+                    Surface(
+                        color = colorScheme.background,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, colorScheme.outline),
+                        modifier = Modifier.testTag("mirror_shizuku_status_card")
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Shizuku (для 384 / 320 / 280 DPI)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                CompactPillBadge(
+                                    label = shizukuStatus.statusLabel,
+                                    active = shizukuReady
+                                )
+                            }
+                            Text(
+                                text = shizukuStatus.detailMessage,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (shizukuReady) vw.onSuccessContainer else colorScheme.onSurfaceVariant,
+                                modifier = Modifier.testTag("mirror_shizuku_status_detail")
+                            )
+                            if (!shizukuReady || !shizukuStatus.isUserServiceBound) {
+                                FilledTonalButton(
+                                    onClick = {
+                                        val snap = CarLifeShizukuManager.refreshStatus(context)
+                                        when {
+                                            snap.isBinderAlive && !snap.hasPermission ->
+                                                CarLifeShizukuManager.requestPermission(context)
+                                            snap.isBinderAlive && snap.hasPermission ->
+                                                CarLifeShizukuManager.bindUserServiceIfReady(context)
+                                            else -> onOpenConnectionTab()
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("mirror_shizuku_action_btn"),
+                                    shape = RoundedCornerShape(8.dp),
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = if (shizukuReady) vw.successContainer else colorScheme.primaryContainer,
+                                        contentColor = if (shizukuReady) vw.onSuccessContainer else colorScheme.onPrimaryContainer
+                                    )
+                                ) {
+                                    Text(
+                                        text = when {
+                                            shizukuReady -> "Подключить Shizuku UserService"
+                                            shizukuStatus.isBinderAlive -> "Запросить права Shizuku"
+                                            else -> "Запустить Shizuku в «Подключении»"
+                                        },
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
-            // 2. Fit mode + Force 16:9 switch
+            // 2. Single unified Fit mode & 16:9 selector
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
                     text = "Режим вписывания в рабочую область",
@@ -977,21 +1041,11 @@ fun MirroringQuickTuningCard(
                         }
                     }
                 }
-
-                SettingsSwitchRow(
-                    title = "Принудительный формат 16:9",
-                    subtitle = layoutConfig.mirrorFitMode.description,
-                    checked = layoutConfig.force16by9Format,
-                    testTag = "experimental_force_16_9_switch",
-                    onCheckedChange = { enabled ->
-                        CarLifeUiLayoutPreferences.setForce16by9Format(context, enabled)
-                        if (!enabled) {
-                            ScreenKeepAlivePreferences.updateConfig(context) {
-                                it.copy(videoScaleMode = MirrorVideoScaleMode.FIT_NATIVE)
-                            }
-                        }
-                        onNotifyServiceConfigChanged()
-                    }
+                Text(
+                    text = layoutConfig.mirrorFitMode.description,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("mirror_fit_mode_description")
                 )
             }
 
@@ -999,7 +1053,7 @@ fun MirroringQuickTuningCard(
             SettingsSwitchRow(
                 title = "Альбомная ориентация при зеркалировании",
                 subtitle = if (keepAliveConfig.autoRotateLeftOnUsb) {
-                    "Вкл (по умолчанию для 1 280 × 720) — ориентирует экран горизонтально без обрезки"
+                    "Вкл (по умолчанию для 1 280 × 720) — переворачивает экран влево (альбомно) по USB и возвращает обычное положение при отключении"
                 } else {
                     "Выкл — сохраняет текущую системную ориентацию смартфона"
                 },
@@ -1008,6 +1062,24 @@ fun MirroringQuickTuningCard(
                 onCheckedChange = { enabled ->
                     ScreenKeepAlivePreferences.updateConfig(context) {
                         it.copy(autoRotateLeftOnUsb = enabled)
+                    }
+                    onNotifyServiceConfigChanged()
+                }
+            )
+
+            // 4. YouTube screen rotation setting (default ON)
+            SettingsSwitchRow(
+                title = "Разрешать поворот экрана для YouTube",
+                subtitle = if (keepAliveConfig.allowYouTubeRotation) {
+                    "Вкл (по умолчанию) — при запуске YouTube разрешает альбомную ориентацию (sensorLandscape) и корректно вписывает плеер"
+                } else {
+                    "Выкл — не меняет политику ориентации при переключении на YouTube"
+                },
+                checked = keepAliveConfig.allowYouTubeRotation,
+                testTag = "allow_youtube_rotation_switch",
+                onCheckedChange = { enabled ->
+                    ScreenKeepAlivePreferences.updateConfig(context) {
+                        it.copy(allowYouTubeRotation = enabled)
                     }
                     onNotifyServiceConfigChanged()
                 }
@@ -1031,6 +1103,7 @@ fun ExperimentalModeSettingsCard(
     val colorScheme = MaterialTheme.colorScheme
     val vw = MaterialTheme.vwColors
     val layoutConfig by CarLifeUiLayoutPreferences.config.collectAsStateWithLifecycle()
+    val keepAliveConfig by ScreenKeepAlivePreferences.config.collectAsStateWithLifecycle()
 
     val baseW = configuredWidth.coerceAtLeast(CarLifeViewportCalculator.BASE_WIDTH_PX)
     val baseH = configuredHeight.coerceAtLeast(CarLifeViewportCalculator.BASE_HEIGHT_PX)
@@ -1121,6 +1194,23 @@ fun ExperimentalModeSettingsCard(
                 testTag = "experimental_force_16_9_switch",
                 onCheckedChange = { enabled ->
                     CarLifeUiLayoutPreferences.setForce16by9Format(context, enabled)
+                    onNotifyServiceConfigChanged()
+                }
+            )
+
+            SettingsSwitchRow(
+                title = "Разрешать поворот экрана для YouTube",
+                subtitle = if (keepAliveConfig.allowYouTubeRotation) {
+                    "Вкл (по умолчанию) — при запуске YouTube разрешает альбомную ориентацию (sensorLandscape)"
+                } else {
+                    "Выкл — сохраняет стандартную ориентацию без автоповорота YouTube"
+                },
+                checked = keepAliveConfig.allowYouTubeRotation,
+                testTag = "allow_youtube_rotation_switch",
+                onCheckedChange = { enabled ->
+                    ScreenKeepAlivePreferences.updateConfig(context) {
+                        it.copy(allowYouTubeRotation = enabled)
+                    }
                     onNotifyServiceConfigChanged()
                 }
             )

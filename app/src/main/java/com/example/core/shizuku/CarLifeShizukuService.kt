@@ -334,7 +334,7 @@ class CarLifeShizukuService : ICarLifeShizukuService.Stub {
         const val WINDOWING_MODE_FREEFORM = 5
         const val RIGHT_PANE_LEFT_PX = 250
         const val RIGHT_PANE_RIGHT_PX = 1280
-        const val RIGHT_PANE_BOTTOM_PX = 720 - 56
+        const val RIGHT_PANE_BOTTOM_PX = 720
 
         internal fun parseOverrideDensityDpi(wmDensityOutput: String): Int? {
             if (wmDensityOutput.isBlank()) return null

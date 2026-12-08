@@ -119,11 +119,18 @@ class ShizukuLeftPanelOverlay(
 
         return runCatching {
             val baseDisplayCtx = appContext.createDisplayContext(display)
+            val targetDpi = CockpitProjectionManager.computeCockpitDensityDpi(
+                encWidth = display.mode?.physicalWidth?.takeIf { it > 0 }
+                    ?: CockpitProjectionManager.DEFAULT_WIDTH
+            )
+            val densityScale = (targetDpi.toFloat() / 160f).coerceAtLeast(1f)
+            val panelWidthDp = (panelWidthPx / densityScale).toInt().coerceAtLeast(120)
+            val displayHeightDp = (displayHeightPx / densityScale).toInt().coerceAtLeast(240)
             val fixedConfig = Configuration(baseDisplayCtx.resources.configuration).apply {
-                densityDpi = CockpitProjectionManager.FIXED_VIRTUAL_DISPLAY_DPI
-                screenWidthDp = panelWidthPx
-                screenHeightDp = displayHeightPx
-                smallestScreenWidthDp = minOf(panelWidthPx, displayHeightPx)
+                densityDpi = targetDpi
+                screenWidthDp = panelWidthDp
+                screenHeightDp = displayHeightDp
+                smallestScreenWidthDp = minOf(panelWidthDp, displayHeightDp)
             }
             val configCtx = runCatching {
                 baseDisplayCtx.createConfigurationContext(fixedConfig)
@@ -160,7 +167,7 @@ class ShizukuLeftPanelOverlay(
                             onNextTrack = { MediaPlayerController.next() },
                             onPreviousTrack = { MediaPlayerController.previous() },
                             isFloatingOverlay = true,
-                            panelWidthDp = panelWidthPx
+                            panelWidthDp = panelWidthDp
                         )
                     }
                 }

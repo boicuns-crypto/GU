@@ -2176,7 +2176,7 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun `CarLifeViewportCalculator reserves fixed 56px control bar, toggles left panel, and applies optional 16by9 fit`() {
+  fun `CarLifeViewportCalculator uses full 1280x720 workspace with zero control bar, toggles left panel, and applies optional 16by9 fit`() {
     val context = ApplicationProvider.getApplicationContext<Context>()
     com.example.core.projection.CarLifeUiLayoutPreferences.clear(context)
     try {
@@ -2190,7 +2190,7 @@ class ExampleRobolectricTest {
       com.example.core.projection.CarLifeUiLayoutPreferences.setPinAppsWindowInCarLife(context, true)
       assertTrue(com.example.core.projection.CarLifeUiLayoutPreferences.init(context).pinAppsWindowInCarLife)
 
-      // 1. Pinned ON + force16by9Format = false at 1280x720: fixed 56px bottom bar [664..720], apps [0..250], CarLife [250..1280, 0..664]
+      // 1. Pinned ON + force16by9Format = false at 1280x720: bottom control bar removed (0px), apps [0..250, 0..720], CarLife [250..1280, 0..720]
       val pinnedBase = com.example.core.projection.CarLifeViewportCalculator.computeWorkspaceGeometry(
         totalWidthPx = 1280,
         totalHeightPx = 720,
@@ -2198,16 +2198,17 @@ class ExampleRobolectricTest {
         isCarLifeContentActive = true,
         force16by9Format = false
       )
-      assertEquals(56, pinnedBase.controlBarRect.height)
-      assertEquals(664, pinnedBase.controlBarRect.top)
+      assertEquals(0, pinnedBase.controlBarRect.height)
+      assertEquals(720, pinnedBase.controlBarRect.top)
       assertEquals(720, pinnedBase.controlBarRect.bottom)
       assertTrue(pinnedBase.isAppsPanelVisible)
       assertEquals(0, pinnedBase.appsPanelRect.left)
       assertEquals(250, pinnedBase.appsPanelRect.right)
-      assertEquals(664, pinnedBase.appsPanelRect.bottom)
+      assertEquals(720, pinnedBase.appsPanelRect.bottom)
       assertEquals(250, pinnedBase.carLifeContainerRect.left)
       assertEquals(1280, pinnedBase.carLifeContainerRect.right)
-      assertEquals(664, pinnedBase.carLifeContainerRect.bottom)
+      assertEquals(720, pinnedBase.carLifeContainerRect.bottom)
+      assertEquals(720, CarLifeShizukuService.RIGHT_PANE_BOTTOM_PX)
       assertEquals(pinnedBase.carLifeContainerRect, pinnedBase.aspectFittedContentRect)
 
       // 2. Pinned ON + force16by9Format = true: aspectFittedContentRect enforces 16:9 inside container bounds
@@ -2225,7 +2226,7 @@ class ExampleRobolectricTest {
       val pinnedRatio = pinned16x9.aspectFittedContentRect.width.toFloat() / pinned16x9.aspectFittedContentRect.height.toFloat()
       assertEquals(16f / 9f, pinnedRatio, 0.02f)
 
-      // 3. Pinned OFF + CarLife active at 1280x720: left sidebar collapses, container expands to controlBarRect.top (664)
+      // 3. Pinned OFF + CarLife active at 1280x720: left sidebar collapses, container expands to full 1280x720
       val unpinnedActive = com.example.core.projection.CarLifeViewportCalculator.computeWorkspaceGeometry(
         totalWidthPx = 1280,
         totalHeightPx = 720,
@@ -2237,8 +2238,8 @@ class ExampleRobolectricTest {
       assertEquals(0, unpinnedActive.appsPanelRect.width)
       assertEquals(0, unpinnedActive.carLifeContainerRect.left)
       assertEquals(1280, unpinnedActive.carLifeContainerRect.right)
-      assertEquals(664, unpinnedActive.carLifeContainerRect.bottom)
-      assertEquals(56, unpinnedActive.controlBarRect.height)
+      assertEquals(720, unpinnedActive.carLifeContainerRect.bottom)
+      assertEquals(0, unpinnedActive.controlBarRect.height)
       val unpinnedRatio = unpinnedActive.aspectFittedContentRect.width.toFloat() / unpinnedActive.aspectFittedContentRect.height.toFloat()
       assertEquals(16f / 9f, unpinnedRatio, 0.02f)
 
@@ -2252,7 +2253,7 @@ class ExampleRobolectricTest {
       assertTrue(unpinnedIdle.isAppsPanelVisible)
       assertEquals(250, unpinnedIdle.appsPanelRect.width)
       assertEquals(250, unpinnedIdle.carLifeContainerRect.left)
-      assertEquals(664, unpinnedIdle.carLifeContainerRect.bottom)
+      assertEquals(720, unpinnedIdle.carLifeContainerRect.bottom)
     } finally {
       com.example.core.projection.CarLifeUiLayoutPreferences.clear(context)
     }
@@ -2281,21 +2282,14 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun `Shizuku touch routing dispatches fixed 56px bottom bar and toggles left panel by pinAppsWindow`() {
+  fun `Shizuku touch routing covers full 720px workspace and toggles left panel by pinAppsWindow`() {
     val context = ApplicationProvider.getApplicationContext<Context>()
     val injectedTouches = mutableListOf<Triple<Int, Float, Float>>()
     val leftPanelEvents = mutableListOf<Triple<Int, Float, Float>>()
-    val systemBarEvents = mutableListOf<Triple<Int, Float, Float>>()
 
     val fakeLeftPanelView = object : android.view.View(context) {
       override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         leftPanelEvents += Triple(event.actionMasked, event.x, event.y)
-        return true
-      }
-    }
-    val fakeSystemBarView = object : android.view.View(context) {
-      override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-        systemBarEvents += Triple(event.actionMasked, event.x, event.y)
         return true
       }
     }
@@ -2337,10 +2331,9 @@ class ExampleRobolectricTest {
       manager.appMode = AppMode.SHIZUKU_COCKPIT
       manager.isShizukuLauncherGridVisible = false
       manager.shizukuLeftPanelViewForTesting = fakeLeftPanelView
-      manager.shizukuSystemBarViewForTesting = fakeSystemBarView
 
       kotlinx.coroutines.runBlocking {
-        // 1. Fixed bottom control bar touch (y = 690 >= 664) routes to systemBarView with localY = 26
+        // 1. Full height workspace touch (y = 690, x = 500 >= 250) routes straight to Shizuku external app
         manager.injectTouchPacket(
           CarLifeTouchPacket(
             androidAction = MotionEvent.ACTION_DOWN,
@@ -2361,12 +2354,13 @@ class ExampleRobolectricTest {
             synthesizeClickUp = false
           )
         )
-        assertEquals(2, systemBarEvents.size)
-        assertEquals(500f, systemBarEvents[0].second, 1f)
-        assertEquals(26f, systemBarEvents[0].third, 1f)
-        assertTrue(injectedTouches.isEmpty())
+        assertEquals(2, injectedTouches.size)
+        assertEquals(500f, injectedTouches[0].second, 1f)
+        assertEquals(690f, injectedTouches[0].third, 1f)
+        assertTrue(leftPanelEvents.isEmpty())
 
         // 2. Pinned mode workspace touch: left panel x = 120, y = 300 goes to leftPanelView
+        injectedTouches.clear()
         manager.injectTouchPacket(
           CarLifeTouchPacket(
             androidAction = MotionEvent.ACTION_DOWN,
@@ -2392,7 +2386,7 @@ class ExampleRobolectricTest {
         assertEquals(300f, leftPanelEvents[0].third, 1f)
 
         // 3. Unpinned mode while external Shizuku app is active: left edge touch (x = 120, y = 300)
-        // routes directly to the full-width 1280x664 Shizuku app instead of the hidden left sidebar
+        // routes directly to the full-width 1280x720 Shizuku app instead of the hidden left sidebar
         leftPanelEvents.clear()
         injectedTouches.clear()
         CarLifeUiLayoutPreferences.setPinAppsWindowInCarLife(context, false)
@@ -2426,7 +2420,6 @@ class ExampleRobolectricTest {
     } finally {
       CarLifeUiLayoutPreferences.clear(context)
       manager.shizukuLeftPanelViewForTesting = null
-      manager.shizukuSystemBarViewForTesting = null
       CarLifeShizukuManager.setServiceForTesting(null)
     }
   }
@@ -2536,11 +2529,211 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun `EmbeddedYandexMapsController normalizes WebView User-Agent without wv token`() {
+  fun `EmbeddedYandexMapsController normalizes WebView User-Agent, detects SmartCaptcha, and builds widget URL`() {
     val rawUa = "Mozilla/5.0 (Linux; Android 16; SM-S948B Build/BP2A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/134.0.0.0 Mobile Safari/537.36"
     val normalized = com.example.feature.cockpit.EmbeddedYandexMapsController.normalizeUserAgent(rawUa)
     assertFalse(normalized.contains("; wv)"))
     assertTrue(normalized.contains("Chrome/134.0.0.0"))
+
+    assertTrue(
+      com.example.feature.cockpit.EmbeddedYandexMapsController.isSmartCaptchaOrErrorPage(
+        "https://yandex.ru/showcaptcha?retpath=...",
+        "Ой!"
+      )
+    )
+    assertTrue(
+      com.example.feature.cockpit.EmbeddedYandexMapsController.isSmartCaptchaOrErrorPage(
+        "https://yandex.ru/maps/",
+        "Вы не робот?"
+      )
+    )
+    assertFalse(
+      com.example.feature.cockpit.EmbeddedYandexMapsController.isSmartCaptchaOrErrorPage(
+        "https://yandex.ru/maps/?l=trf",
+        "Яндекс Карты — транспорт, навигация"
+      )
+    )
+    val widgetUrl = com.example.feature.cockpit.EmbeddedYandexMapsController.buildWidgetUrl()
+    assertTrue(widgetUrl.startsWith("https://yandex.ru/map-widget/v1/"))
+    assertTrue(widgetUrl.contains("trf"))
+  }
+
+  @Test
+  fun `VideoResolutionPreferences persists bitrate, nested video header mode, and handshake profile across restarts`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    com.example.core.usb.VideoResolutionPreferences.clear(context)
+    try {
+      assertEquals(2_000_000, com.example.core.usb.VideoResolutionPreferences.loadBitrateBps(context))
+      assertTrue(com.example.core.usb.VideoResolutionPreferences.loadNestedVideoHeader(context))
+
+      com.example.core.usb.BridgeTelemetryBus.setBitratePreference(1_200_000, context)
+      com.example.core.usb.VideoResolutionPreferences.saveNestedVideoHeader(context, false)
+      com.example.core.usb.BridgeTelemetryBus.setHandshakeTestProfile(
+        com.example.protocol.carlife.HandshakeTestProfile.TEST_3_MATCH_MIN_MD_INFO_BT_OOB,
+        context
+      )
+
+      assertEquals(1_200_000, com.example.core.usb.VideoResolutionPreferences.loadBitrateBps(context))
+      assertFalse(com.example.core.usb.VideoResolutionPreferences.loadNestedVideoHeader(context))
+      assertEquals(
+        com.example.protocol.carlife.HandshakeTestProfile.TEST_3_MATCH_MIN_MD_INFO_BT_OOB.id,
+        com.example.core.usb.VideoResolutionPreferences.loadHandshakeProfileId(context)
+      )
+
+      com.example.core.usb.BridgeTelemetryBus.restoreSavedAppMode(context)
+      val restored = com.example.core.usb.BridgeTelemetryBus.runtimeState.value
+      assertEquals(1_200_000, restored.configuredBitrateBps)
+      assertFalse(restored.useNestedVideoMsgHeader)
+      assertEquals(
+        com.example.protocol.carlife.HandshakeTestProfile.TEST_3_MATCH_MIN_MD_INFO_BT_OOB,
+        restored.handshakeTestProfile
+      )
+    } finally {
+      com.example.core.usb.VideoResolutionPreferences.clear(context)
+      com.example.core.usb.BridgeTelemetryBus.setBitratePreference(2_000_000, context)
+      com.example.core.usb.VideoResolutionPreferences.saveNestedVideoHeader(context, true)
+      com.example.core.usb.BridgeTelemetryBus.setHandshakeTestProfile(
+        com.example.protocol.carlife.HandshakeTestProfile.TEST_4_AUDIO_VIDEO_NO_SCREEN,
+        context
+      )
+      com.example.core.usb.BridgeTelemetryBus.restoreSavedAppMode(context)
+    }
+  }
+
+  @Test
+  fun `FullScreenMirrorGlScaler computeActiveContentRect synchronizes GL crop with 0x0006 inverse touch mapping`() {
+    val uncropped = com.example.core.projection.FullScreenMirrorGlScaler.computeActiveContentRect(
+      encWidth = 1280,
+      encHeight = 720,
+      screenWidth = 2340,
+      screenHeight = 1080,
+      scaleMode = com.example.core.projection.MirrorVideoScaleMode.FIT_NATIVE
+    )
+    assertEquals(1280f, uncropped.contentWidth, 0.5f)
+    assertEquals(0f, uncropped.contentOffsetX, 0.5f)
+    assertTrue(uncropped.contentOffsetY > 0f)
+
+    val cropped = com.example.core.projection.FullScreenMirrorGlScaler.computeActiveContentRect(
+      encWidth = 1280,
+      encHeight = 720,
+      screenWidth = 2340,
+      screenHeight = 1080,
+      scaleMode = com.example.core.projection.MirrorVideoScaleMode.CENTER_CROP_FULLSCREEN
+    )
+    // Top/bottom black bars stripped cleanly: contentHeight equals full 720px and offsetY = 0
+    assertEquals(720f, cropped.contentHeight, 0.5f)
+    assertEquals(0f, cropped.contentOffsetY, 0.5f)
+    assertTrue(cropped.contentWidth > 1280f)
+
+    // Center tap maps strictly to phone center (1170, 540) in both modes
+    val (ux, uy) = CockpitProjectionManager.mapFrameTouchToPhoneScreen(
+      frameX = 640f,
+      frameY = 360f,
+      fitRect = uncropped,
+      screenWidth = 2340,
+      screenHeight = 1080,
+      applyEdgeGuard = false
+    )
+    assertEquals(1170f, ux, 1.5f)
+    assertEquals(540f, uy, 1.5f)
+
+    val (cx, cy) = CockpitProjectionManager.mapFrameTouchToPhoneScreen(
+      frameX = 640f,
+      frameY = 360f,
+      fitRect = cropped,
+      screenWidth = 2340,
+      screenHeight = 1080,
+      applyEdgeGuard = false
+    )
+    assertEquals(1170f, cx, 1.5f)
+    assertEquals(540f, cy, 1.5f)
+  }
+
+  @Test
+  fun `allowYouTubeRotation persists and applies SENSOR_LANDSCAPE strictly when YouTube is active`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    com.example.core.projection.ScreenKeepAlivePreferences.clear(context)
+    com.example.feature.cockpit.MediaPlayerController.resetForTesting()
+    try {
+      val defaults = com.example.core.projection.ScreenKeepAlivePreferences.init(context)
+      assertTrue(defaults.allowYouTubeRotation)
+
+      // YouTube package filter includes YouTube & YouTube Kids, excludes YouTube Music & unrelated apps
+      assertTrue(CarLifeAccessibilityService.isYouTubePackage("com.google.android.youtube"))
+      assertTrue(CarLifeAccessibilityService.isYouTubePackage("com.google.android.apps.youtube.kids"))
+      assertFalse(CarLifeAccessibilityService.isYouTubePackage("com.google.android.apps.youtube.music"))
+      assertFalse(CarLifeAccessibilityService.isYouTubePackage("ru.yandex.yandexmaps"))
+
+      // Overlay policy switches to SENSOR_LANDSCAPE when YouTube is active & toggle ON
+      val ytOnPolicy = com.example.core.projection.ScreenKeepAliveManager.computeOverlayPolicy(
+        config = defaults,
+        isSessionActive = true,
+        isUsbConnected = false,
+        isMirroringMode = false,
+        hasOverlayPermission = true,
+        isYouTubeActive = true
+      )
+      assertTrue(ytOnPolicy.rotateYouTube)
+      assertTrue(ytOnPolicy.shouldAttachOverlay)
+      assertEquals(
+        android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE,
+        ytOnPolicy.targetOrientation
+      )
+
+      // Activity orientation helper matches toggle and restores UNSPECIFIED when disabled or inactive
+      assertEquals(
+        android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE,
+        com.example.core.projection.ScreenKeepAliveManager.resolveActivityScreenOrientation(defaults, true)
+      )
+      assertEquals(
+        android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED,
+        com.example.core.projection.ScreenKeepAliveManager.resolveActivityScreenOrientation(defaults, false)
+      )
+
+      val disabledCfg = com.example.core.projection.ScreenKeepAlivePreferences.updateConfig(context) {
+        it.copy(allowYouTubeRotation = false)
+      }
+      assertFalse(com.example.core.projection.ScreenKeepAlivePreferences.init(context).allowYouTubeRotation)
+      val ytOffPolicy = com.example.core.projection.ScreenKeepAliveManager.computeOverlayPolicy(
+        config = disabledCfg,
+        isSessionActive = true,
+        isUsbConnected = true,
+        isMirroringMode = true,
+        hasOverlayPermission = true,
+        isYouTubeActive = true
+      )
+      assertFalse(ytOffPolicy.rotateYouTube)
+      assertEquals(
+        android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE,
+        ytOffPolicy.targetOrientation
+      )
+      assertEquals(
+        android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED,
+        com.example.core.projection.ScreenKeepAliveManager.resolveActivityScreenOrientation(disabledCfg, true)
+      )
+
+      // MediaSession fallback works only when Accessibility is inactive and YouTube video is playing
+      val ytPlaying = com.example.feature.cockpit.MediaState(
+        title = "Test Video",
+        packageName = "com.google.android.youtube",
+        isPlaying = true
+      )
+      assertTrue(
+        com.example.feature.cockpit.MediaPlayerController.isYouTubePlayingFallback(
+          state = ytPlaying,
+          a11yServiceEnabled = false
+        )
+      )
+      assertFalse(
+        com.example.feature.cockpit.MediaPlayerController.isYouTubePlayingFallback(
+          state = ytPlaying.copy(isPlaying = false),
+          a11yServiceEnabled = false
+        )
+      )
+    } finally {
+      com.example.feature.cockpit.MediaPlayerController.resetForTesting()
+      com.example.core.projection.ScreenKeepAlivePreferences.clear(context)
+    }
   }
 }
 

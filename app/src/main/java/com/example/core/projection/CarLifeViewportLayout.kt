@@ -196,14 +196,14 @@ data class LayoutRectPx(
 
 /**
  * Partitioned screen geometry guaranteeing:
- * 1) Fixed 4-button system control bar ([controlBarRect]) always sits at `[0, workspaceBottom, totalW, totalH]`
- *    without overlapping apps sidebar or CarLife content.
+ * 1) The bottom system control bar is removed ([controlBarRect] has `height == 0`, top == `totalH`),
+ *    so workspace reclaims the entire `1280×720` vertical height (`workspaceBottom == totalH`).
  * 2) When [isAppsPanelPinned] is true, the apps sidebar stays pinned on the left and [carLifeContainerRect]
  *    shrinks to the exact remaining area cleanly without cropping.
  * 3) When [isAppsPanelPinned] is false and CarLife content is active, [appsPanelRect] collapses (`width == 0`)
- *    and [carLifeContainerRect] expands right up to the top edge of the fixed 4-button control bar.
+ *    and [carLifeContainerRect] expands to fill `[0, 0, totalW, totalH]`.
  * 4) When [force16by9Format] is true, [aspectFittedContentRect] forces a strict `16:9` container inside
- *    [carLifeContainerRect] without crossing pinned panels or control bar and without camera cutout;
+ *    [carLifeContainerRect] without crossing pinned panels and without camera cutout;
  *    when false, keeps base container geometry (`aspectFittedContentRect == carLifeContainerRect`).
  */
 data class CarLifeWorkspaceGeometry(
@@ -221,14 +221,13 @@ data class CarLifeWorkspaceGeometry(
 object CarLifeViewportCalculator {
     const val BASE_WIDTH_PX = 1280
     const val BASE_HEIGHT_PX = 720
-    const val DEFAULT_CONTROL_BAR_HEIGHT_DP = 56
-    const val COMPACT_CONTROL_BAR_HEIGHT_DP = 48
-    const val DEFAULT_CONTROL_BAR_HEIGHT_PX = 56
-    const val COMPACT_CONTROL_BAR_HEIGHT_PX = 48
+    const val DEFAULT_CONTROL_BAR_HEIGHT_DP = 0
+    const val COMPACT_CONTROL_BAR_HEIGHT_DP = 0
+    const val DEFAULT_CONTROL_BAR_HEIGHT_PX = 0
+    const val COMPACT_CONTROL_BAR_HEIGHT_PX = 0
     const val EXPERIMENTAL_MIRROR_DPI = 384
 
-    fun computeControlBarHeightPx(totalHeightPx: Int): Int =
-        if (totalHeightPx in 1..520) COMPACT_CONTROL_BAR_HEIGHT_PX else DEFAULT_CONTROL_BAR_HEIGHT_PX
+    fun computeControlBarHeightPx(@Suppress("UNUSED_PARAMETER") totalHeightPx: Int): Int = 0
 
     fun computeMirrorDensityDpi(
         preset: MirrorDpiPreset,
@@ -269,7 +268,7 @@ object CarLifeViewportCalculator {
         pinAppsWindowInCarLife: Boolean,
         isCarLifeContentActive: Boolean,
         force16by9Format: Boolean = false,
-        controlBarHeightPx: Int = computeControlBarHeightPx(totalHeightPx)
+        controlBarHeightPx: Int = 0
     ): CarLifeWorkspaceGeometry {
         val safeTotalW = totalWidthPx.coerceAtLeast(1)
         val safeTotalH = totalHeightPx.coerceAtLeast(1)

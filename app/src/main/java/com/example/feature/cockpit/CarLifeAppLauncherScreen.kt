@@ -766,10 +766,13 @@ fun CarLifeAppLauncherScreen(
         BoxWithConstraints(
             modifier = Modifier.fillMaxSize()
         ) {
+            val density = androidx.compose.ui.platform.LocalDensity.current
             val isWideScreen = maxWidth >= 560.dp
-            val leftPanelWidthPx = computeVwLeftPanelWidthPx(maxWidth.value.toInt())
+            val maxWidthPx = with(density) { maxWidth.roundToPx() }.coerceAtLeast(1)
+            val leftPanelWidthPx = computeVwLeftPanelWidthPx(maxWidthPx)
+            val targetLeftWidthDp = with(density) { leftPanelWidthPx.toDp() }
             val animatedLeftWidth by animateDpAsState(
-                targetValue = if (showAppsSidebar) leftPanelWidthPx.dp else 0.dp,
+                targetValue = if (showAppsSidebar) targetLeftWidthDp else 0.dp,
                 animationSpec = tween(durationMillis = 200),
                 label = "cockpit_left_panel_width"
             )
@@ -793,7 +796,7 @@ fun CarLifeAppLauncherScreen(
                             onPreviousTrack = onPreviousTrack,
                             onRequestNotificationAccess = onRequestNotificationAccess,
                             isFloatingOverlay = false,
-                            panelWidthDp = leftPanelWidthPx,
+                            panelWidthDp = kotlin.math.round(targetLeftWidthDp.value).toInt(),
                             modifier = Modifier
                                 .padding(start = 4.dp, top = 4.dp, bottom = 6.dp)
                                 .width(animatedLeftWidth)
@@ -815,14 +818,16 @@ fun CarLifeAppLauncherScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         val contentModifier = if (layoutConfig.force16by9Format) {
-                            val availW = maxWidth.value.toInt().coerceAtLeast(1)
-                            val availH = maxHeight.value.toInt().coerceAtLeast(1)
+                            val availW = with(density) { maxWidth.roundToPx() }.coerceAtLeast(1)
+                            val availH = with(density) { maxHeight.roundToPx() }.coerceAtLeast(1)
                             val fitted = com.example.core.projection.CarLifeViewportCalculator.computeAspectFitRectInside(
                                 container = com.example.core.projection.LayoutRectPx(0, 0, availW, availH),
                                 contentWidth = 16,
                                 contentHeight = 9
                             )
-                            Modifier.size(width = fitted.width.dp, height = fitted.height.dp)
+                            val fittedW = with(density) { fitted.width.toDp() }
+                            val fittedH = with(density) { fitted.height.toDp() }
+                            Modifier.size(width = fittedW, height = fittedH)
                         } else {
                             Modifier.fillMaxSize()
                         }
@@ -897,14 +902,16 @@ fun CarLifeAppLauncherScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         val compactContentModifier = if (layoutConfig.force16by9Format) {
-                            val availW = maxWidth.value.toInt().coerceAtLeast(1)
-                            val availH = maxHeight.value.toInt().coerceAtLeast(1)
+                            val availW = with(density) { maxWidth.roundToPx() }.coerceAtLeast(1)
+                            val availH = with(density) { maxHeight.roundToPx() }.coerceAtLeast(1)
                             val fitted = com.example.core.projection.CarLifeViewportCalculator.computeAspectFitRectInside(
                                 container = com.example.core.projection.LayoutRectPx(0, 0, availW, availH),
                                 contentWidth = 16,
                                 contentHeight = 9
                             )
-                            Modifier.size(width = fitted.width.dp, height = fitted.height.dp)
+                            val fittedW = with(density) { fitted.width.toDp() }
+                            val fittedH = with(density) { fitted.height.toDp() }
+                            Modifier.size(width = fittedW, height = fittedH)
                         } else {
                             Modifier.fillMaxSize()
                         }

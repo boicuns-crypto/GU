@@ -1,7 +1,11 @@
 package com.example.feature.cockpit
 
 import android.annotation.SuppressLint
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.http.SslError
+import android.os.Build
 import android.view.View
 import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
@@ -42,12 +46,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -150,7 +156,35 @@ class EmbeddedYandexMapsController {
 
     companion object {
         const val YANDEX_MAPS_TRAFFIC_URL = "https://yandex.ru/maps/?l=trf"
+        const val YANDEX_MAPS_WIDGET_URL = "https://yandex.ru/map-widget/v1/?ll=37.617635%2C55.755814&z=11&l=map%2Ctrf"
         const val YANDEX_MAPS_ALT_URL = "https://yandex.com/maps/?l=trf"
+
+        fun buildWidgetUrl(
+            lon: Double = 37.617635,
+            lat: Double = 55.755814,
+            zoom: Int = 11
+        ): String = "https://yandex.ru/map-widget/v1/?ll=$lon%2C$lat&z=$zoom&l=map%2Ctrf"
+
+        fun isSmartCaptchaOrErrorPage(url: String?, title: String?): Boolean {
+            val u = url.orEmpty().lowercase()
+            val t = title.orEmpty().lowercase()
+            return u.contains("showcaptcha") ||
+                u.contains("captcha") ||
+                t.contains("вы не робот") ||
+                t.contains("robot") ||
+                t.contains("captcha") ||
+                t.contains("access denied") ||
+                t.contains("ошибка 403")
+        }
+
+        fun isNetworkAvailable(context: Context): Boolean {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return true
+            val network = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(network) ?: return false
+            return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        }
 
         /**
          * Strips Android WebView `; wv` marker from User-Agent so Yandex Maps serves full
@@ -229,9 +263,10 @@ class EmbeddedYandexMapsController {
  * Kept alive in the composition tree and toggled via visibility (`isVisible`) so switching between
  * the 4×3 App Grid and Yandex Maps is instant with zero WebView recreation.
  *
- * Uses default surface compositing (`LAYER_TYPE_NONE`) inside `Presentation` VirtualDisplay,
- * enables third-party cookies & DOM/DB storage, strips WebView `; wv` UA token, and provides
- * automatic `.com` mirror fallback + clear retry UI on network/DNS errors.
+ * Uses `RENDERER_PRIORITY_IMPORTANT` on VirtualDisplay Presentation, verifies network availability,
+ * auto-recovers from WebView renderer kills (with software-layer fallback if needed), detects
+ * SmartCaptcha / blank SPA stalls cleanly with automatic fallback to `map-widget/v1`, and provides
+ * a quick Full / Widget toggle in the error or toolbar controls.
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -241,20 +276,43 @@ fun EmbeddedYandexMapsPane(
     onCloseToGrid: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val colorScheme = MaterialTheme.colorScheme
     var isPageLoading by remember { mutableStateOf(true) }
     var loadProgress by remember { mutableIntStateOf(0) }
     var loadErrorMessage by remember { mutableStateOf<String?>(null) }
     var activeUrl by remember { mutableStateOf(EmbeddedYandexMapsController.YANDEX_MAPS_TRAFFIC_URL) }
-    var attemptedFallback by remember { mutableStateOf(false) }
+    var attemptedWidgetFallback by remember { mutableStateOf(false) }
+    var attemptedComFallback by remember { mutableStateOf(false) }
+    var renderRecreateEpoch by remember { mutableIntStateOf(0) }
+    var useSoftwareLayerFallback by remember { mutableStateOf(false) }
     var webViewHolder by remember { mutableStateOf<WebView?>(null) }
 
-    LaunchedEffect(isPageLoading, isVisible, activeUrl) {
+    fun switchToWidgetFallback() {
+        attemptedWidgetFallback = true
+        val widgetUrl = EmbeddedYandexMapsController.buildWidgetUrl()
+        activeUrl = widgetUrl
+        loadErrorMessage = null
+        isPageLoading = true
+        loadProgress = 10
+        webViewHolder?.loadUrl(widgetUrl)
+    }
+
+    LaunchedEffect(isVisible) {
+        if (isVisible && !EmbeddedYandexMapsController.isNetworkAvailable(context)) {
+            isPageLoading = false
+            loadErrorMessage = "Нет подключения к интернету на смартфоне для загрузки Яндекс Карт."
+        }
+    }
+
+    LaunchedEffect(isPageLoading, isVisible, activeUrl, renderRecreateEpoch) {
         if (isVisible && isPageLoading) {
-            delay(18_000L)
+            delay(12_000L)
             if (isPageLoading && loadErrorMessage == null) {
-                if (!attemptedFallback && activeUrl == EmbeddedYandexMapsController.YANDEX_MAPS_TRAFFIC_URL) {
-                    attemptedFallback = true
+                if (!attemptedWidgetFallback && activeUrl == EmbeddedYandexMapsController.YANDEX_MAPS_TRAFFIC_URL) {
+                    switchToWidgetFallback()
+                } else if (!attemptedComFallback && activeUrl != EmbeddedYandexMapsController.YANDEX_MAPS_ALT_URL) {
+                    attemptedComFallback = true
                     activeUrl = EmbeddedYandexMapsController.YANDEX_MAPS_ALT_URL
                     webViewHolder?.loadUrl(EmbeddedYandexMapsController.YANDEX_MAPS_ALT_URL)
                 } else {
@@ -288,156 +346,210 @@ fun EmbeddedYandexMapsPane(
         border = BorderStroke(1.dp, colorScheme.outline)
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            AndroidView(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .testTag("yandex_maps_webview"),
-                factory = { ctx ->
-                    WebView(ctx).apply {
-                        // Avoid View.LAYER_TYPE_HARDWARE FBO offscreen layer on VirtualDisplay Presentation,
-                        // which can leave WebView blank on Samsung / Android 14-16 virtual displays.
-                        setLayerType(View.LAYER_TYPE_NONE, null)
-
-                        runCatching {
-                            val cm = CookieManager.getInstance()
-                            cm.setAcceptCookie(true)
-                            cm.setAcceptThirdPartyCookies(this, true)
-                        }
-
-                        settings.apply {
-                            javaScriptEnabled = true
-                            domStorageEnabled = true
-                            databaseEnabled = true
-                            setGeolocationEnabled(true)
-                            useWideViewPort = true
-                            loadWithOverviewMode = true
-                            builtInZoomControls = false
-                            displayZoomControls = false
-                            setSupportZoom(true)
-                            javaScriptCanOpenWindowsAutomatically = false
-                            allowFileAccess = false
-                            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                            cacheMode = WebSettings.LOAD_DEFAULT
-                            mediaPlaybackRequiresUserGesture = false
-                            userAgentString = EmbeddedYandexMapsController.normalizeUserAgent(userAgentString)
-                        }
-
-                        webViewClient = object : WebViewClient() {
-                            override fun shouldOverrideUrlLoading(
-                                view: WebView?,
-                                request: WebResourceRequest?
-                            ): Boolean {
-                                val scheme = request?.url?.scheme?.lowercase().orEmpty()
-                                return scheme != "http" && scheme != "https"
+            key(renderRecreateEpoch) {
+                AndroidView(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("yandex_maps_webview"),
+                    factory = { ctx ->
+                        WebView(ctx).apply {
+                            setLayerType(
+                                if (useSoftwareLayerFallback) View.LAYER_TYPE_SOFTWARE else View.LAYER_TYPE_NONE,
+                                null
+                            )
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                runCatching {
+                                    setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+                                }
                             }
 
-                            override fun onPageStarted(
-                                view: WebView?,
-                                url: String?,
-                                favicon: android.graphics.Bitmap?
-                            ) {
-                                isPageLoading = true
-                                loadErrorMessage = null
+                            runCatching {
+                                val cm = CookieManager.getInstance()
+                                cm.setAcceptCookie(true)
+                                cm.setAcceptThirdPartyCookies(this, true)
                             }
 
-                            override fun onPageFinished(view: WebView?, url: String?) {
-                                isPageLoading = false
-                                loadProgress = 100
-                                view?.evaluateJavascript(
-                                    EmbeddedYandexMapsController.HIDE_SMART_BANNER_JS,
-                                    null
-                                )
+                            settings.apply {
+                                javaScriptEnabled = true
+                                domStorageEnabled = true
+                                databaseEnabled = true
+                                setGeolocationEnabled(true)
+                                useWideViewPort = true
+                                loadWithOverviewMode = true
+                                builtInZoomControls = false
+                                displayZoomControls = false
+                                setSupportZoom(true)
+                                javaScriptCanOpenWindowsAutomatically = false
+                                allowFileAccess = false
+                                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                                cacheMode = WebSettings.LOAD_DEFAULT
+                                mediaPlaybackRequiresUserGesture = false
+                                userAgentString = EmbeddedYandexMapsController.normalizeUserAgent(userAgentString)
                             }
 
-                            override fun onReceivedError(
-                                view: WebView?,
-                                request: WebResourceRequest?,
-                                error: WebResourceError?
-                            ) {
-                                if (request?.isForMainFrame != true) return
-                                val desc = error?.description?.toString().orEmpty()
-                                if (!attemptedFallback && activeUrl == EmbeddedYandexMapsController.YANDEX_MAPS_TRAFFIC_URL) {
-                                    attemptedFallback = true
-                                    activeUrl = EmbeddedYandexMapsController.YANDEX_MAPS_ALT_URL
-                                    view?.post {
-                                        view.loadUrl(EmbeddedYandexMapsController.YANDEX_MAPS_ALT_URL)
+                            webViewClient = object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading(
+                                    view: WebView?,
+                                    request: WebResourceRequest?
+                                ): Boolean {
+                                    val urlStr = request?.url?.toString().orEmpty()
+                                    val scheme = request?.url?.scheme?.lowercase().orEmpty()
+                                    if (scheme != "http" && scheme != "https") {
+                                        return true
                                     }
-                                    return
+                                    if (!attemptedWidgetFallback &&
+                                        EmbeddedYandexMapsController.isSmartCaptchaOrErrorPage(urlStr, null)
+                                    ) {
+                                        switchToWidgetFallback()
+                                        return true
+                                    }
+                                    return false
                                 }
-                                isPageLoading = false
-                                loadErrorMessage = if (desc.isNotBlank()) {
-                                    "Не удалось загрузить Яндекс Карты: $desc"
-                                } else {
-                                    "Не удалось загрузить Яндекс Карты. Проверьте доступ к интернету."
-                                }
-                            }
 
-                            override fun onReceivedHttpError(
-                                view: WebView?,
-                                request: WebResourceRequest?,
-                                errorResponse: WebResourceResponse?
-                            ) {
-                                if (request?.isForMainFrame != true) return
-                                val code = errorResponse?.statusCode ?: 0
-                                if (code >= 400) {
+                                override fun onPageStarted(
+                                    view: WebView?,
+                                    url: String?,
+                                    favicon: android.graphics.Bitmap?
+                                ) {
+                                    isPageLoading = true
+                                    loadErrorMessage = null
+                                }
+
+                                override fun onPageFinished(view: WebView?, url: String?) {
+                                    val title = view?.title
+                                    if (!attemptedWidgetFallback &&
+                                        EmbeddedYandexMapsController.isSmartCaptchaOrErrorPage(url, title)
+                                    ) {
+                                        switchToWidgetFallback()
+                                        return
+                                    }
                                     isPageLoading = false
-                                    loadErrorMessage = "Сервер Яндекс Карт ответил с ошибкой HTTP $code"
+                                    loadProgress = 100
+                                    view?.evaluateJavascript(
+                                        EmbeddedYandexMapsController.HIDE_SMART_BANNER_JS,
+                                        null
+                                    )
                                 }
-                            }
 
-                            override fun onReceivedSslError(
-                                view: WebView?,
-                                handler: SslErrorHandler?,
-                                error: SslError?
-                            ) {
-                                handler?.cancel()
-                                isPageLoading = false
-                                loadErrorMessage = "Ошибка защищённого соединения SSL при открытии Яндекс Карт"
-                            }
-
-                            override fun onRenderProcessGone(
-                                view: WebView?,
-                                detail: RenderProcessGoneDetail?
-                            ): Boolean {
-                                isPageLoading = false
-                                loadErrorMessage = "Рендер карты был остановлен системой. Нажмите «Обновить»."
-                                return true
-                            }
-                        }
-
-                        webChromeClient = object : WebChromeClient() {
-                            override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                                loadProgress = newProgress.coerceIn(0, 100)
-                                if (newProgress >= 95 && loadErrorMessage == null) {
+                                override fun onReceivedError(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                    error: WebResourceError?
+                                ) {
+                                    if (request?.isForMainFrame != true) return
+                                    val desc = error?.description?.toString().orEmpty()
+                                    if (!attemptedWidgetFallback && activeUrl == EmbeddedYandexMapsController.YANDEX_MAPS_TRAFFIC_URL) {
+                                        view?.post { switchToWidgetFallback() }
+                                        return
+                                    }
+                                    if (!attemptedComFallback && activeUrl != EmbeddedYandexMapsController.YANDEX_MAPS_ALT_URL) {
+                                        attemptedComFallback = true
+                                        activeUrl = EmbeddedYandexMapsController.YANDEX_MAPS_ALT_URL
+                                        view?.post {
+                                            view.loadUrl(EmbeddedYandexMapsController.YANDEX_MAPS_ALT_URL)
+                                        }
+                                        return
+                                    }
                                     isPageLoading = false
+                                    loadErrorMessage = if (!EmbeddedYandexMapsController.isNetworkAvailable(ctx)) {
+                                        "Нет интернет-соединения на смартфоне для загрузки Яндекс Карт."
+                                    } else if (desc.isNotBlank()) {
+                                        "Не удалось загрузить Яндекс Карты: $desc"
+                                    } else {
+                                        "Не удалось загрузить Яндекс Карты. Проверьте доступ к интернету."
+                                    }
+                                }
+
+                                override fun onReceivedHttpError(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                    errorResponse: WebResourceResponse?
+                                ) {
+                                    if (request?.isForMainFrame != true) return
+                                    val code = errorResponse?.statusCode ?: 0
+                                    if (code >= 400) {
+                                        if (!attemptedWidgetFallback && !activeUrl.contains("map-widget")) {
+                                            view?.post { switchToWidgetFallback() }
+                                            return
+                                        }
+                                        isPageLoading = false
+                                        loadErrorMessage = "Сервер Яндекс Карт ответил с ошибкой HTTP $code"
+                                    }
+                                }
+
+                                override fun onReceivedSslError(
+                                    view: WebView?,
+                                    handler: SslErrorHandler?,
+                                    error: SslError?
+                                ) {
+                                    handler?.cancel()
+                                    isPageLoading = false
+                                    loadErrorMessage = "Ошибка защищённого соединения SSL при открытии Яндекс Карт"
+                                }
+
+                                override fun onRenderProcessGone(
+                                    view: WebView?,
+                                    detail: RenderProcessGoneDetail?
+                                ): Boolean {
+                                    view?.let {
+                                        controller.detach(it)
+                                        runCatching { it.destroy() }
+                                    }
+                                    if (webViewHolder === view) {
+                                        webViewHolder = null
+                                    }
+                                    if (renderRecreateEpoch < 2) {
+                                        useSoftwareLayerFallback = true
+                                        isPageLoading = true
+                                        loadErrorMessage = null
+                                        renderRecreateEpoch++
+                                    } else {
+                                        isPageLoading = false
+                                        loadErrorMessage = "Рендер карты был остановлен системой. Нажмите «Обновить»."
+                                    }
+                                    return true
                                 }
                             }
 
-                            override fun onGeolocationPermissionsShowPrompt(
-                                origin: String?,
-                                callback: GeolocationPermissions.Callback?
-                            ) {
-                                val allow = EmbeddedYandexMapsController.isTrustedYandexOrigin(origin)
-                                callback?.invoke(origin, allow, false)
-                            }
-                        }
+                            webChromeClient = object : WebChromeClient() {
+                                override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                    loadProgress = newProgress.coerceIn(0, 100)
+                                    if (newProgress >= 95 && loadErrorMessage == null) {
+                                        isPageLoading = false
+                                    }
+                                }
 
-                        visibility = if (isVisible) View.VISIBLE else View.INVISIBLE
-                        loadUrl(activeUrl)
-                        controller.attach(this)
-                        webViewHolder = this
+                                override fun onGeolocationPermissionsShowPrompt(
+                                    origin: String?,
+                                    callback: GeolocationPermissions.Callback?
+                                ) {
+                                    val allow = EmbeddedYandexMapsController.isTrustedYandexOrigin(origin)
+                                    callback?.invoke(origin, allow, false)
+                                }
+                            }
+
+                            visibility = if (isVisible) View.VISIBLE else View.INVISIBLE
+                            if (EmbeddedYandexMapsController.isNetworkAvailable(ctx)) {
+                                loadUrl(activeUrl)
+                            } else {
+                                isPageLoading = false
+                                loadErrorMessage = "Нет интернет-соединения на смартфоне для загрузки Яндекс Карт."
+                            }
+                            controller.attach(this)
+                            webViewHolder = this
+                        }
+                    },
+                    update = { wv ->
+                        val targetVis = if (isVisible) View.VISIBLE else View.INVISIBLE
+                        if (wv.visibility != targetVis) {
+                            wv.visibility = targetVis
+                        }
+                        if (isVisible) {
+                            wv.onResume()
+                        }
                     }
-                },
-                update = { wv ->
-                    val targetVis = if (isVisible) View.VISIBLE else View.INVISIBLE
-                    if (wv.visibility != targetVis) {
-                        wv.visibility = targetVis
-                    }
-                    if (isVisible) {
-                        wv.onResume()
-                    }
-                }
-            )
+                )
+            }
 
             // Progress indicator shown ONLY while loading
             if (isPageLoading) {
@@ -450,6 +562,35 @@ fun EmbeddedYandexMapsPane(
                         .testTag("yandex_maps_loading_indicator"),
                     color = colorScheme.primary,
                     trackColor = colorScheme.surfaceVariant
+                )
+            }
+
+            // Manual quick switch Full <-> Widget in corner for easy recovery on VirtualDisplay
+            OutlinedButton(
+                onClick = {
+                    val isCurrentlyWidget = activeUrl.contains("map-widget")
+                    val nextUrl = if (isCurrentlyWidget) {
+                        attemptedWidgetFallback = false
+                        EmbeddedYandexMapsController.YANDEX_MAPS_TRAFFIC_URL
+                    } else {
+                        attemptedWidgetFallback = true
+                        EmbeddedYandexMapsController.buildWidgetUrl()
+                    }
+                    activeUrl = nextUrl
+                    loadErrorMessage = null
+                    isPageLoading = true
+                    loadProgress = 10
+                    webViewHolder?.loadUrl(nextUrl)
+                },
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(8.dp)
+                    .testTag("yandex_maps_mode_toggle_btn"),
+                shape = RoundedCornerShape(8.dp)
+            ) {
+                Text(
+                    text = if (activeUrl.contains("map-widget")) "Полная" else "Виджет",
+                    style = MaterialTheme.typography.labelSmall
                 )
             }
 
@@ -497,10 +638,19 @@ fun EmbeddedYandexMapsPane(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
                                 onClick = {
+                                    if (!EmbeddedYandexMapsController.isNetworkAvailable(context)) {
+                                        loadErrorMessage = "Нет интернет-соединения на смартфоне для загрузки Яндекс Карт."
+                                        isPageLoading = false
+                                        return@Button
+                                    }
                                     loadErrorMessage = null
                                     isPageLoading = true
                                     loadProgress = 0
-                                    webViewHolder?.loadUrl(activeUrl)
+                                    if (webViewHolder == null) {
+                                        renderRecreateEpoch++
+                                    } else {
+                                        webViewHolder?.loadUrl(activeUrl)
+                                    }
                                 },
                                 modifier = Modifier.testTag("yandex_maps_retry_btn")
                             ) {
@@ -514,10 +664,16 @@ fun EmbeddedYandexMapsPane(
                             }
                             OutlinedButton(
                                 onClick = {
-                                    val nextUrl = if (activeUrl == EmbeddedYandexMapsController.YANDEX_MAPS_TRAFFIC_URL) {
-                                        EmbeddedYandexMapsController.YANDEX_MAPS_ALT_URL
-                                    } else {
-                                        EmbeddedYandexMapsController.YANDEX_MAPS_TRAFFIC_URL
+                                    val nextUrl = when {
+                                        !activeUrl.contains("map-widget") -> {
+                                            attemptedWidgetFallback = true
+                                            EmbeddedYandexMapsController.buildWidgetUrl()
+                                        }
+                                        activeUrl != EmbeddedYandexMapsController.YANDEX_MAPS_ALT_URL -> {
+                                            attemptedComFallback = true
+                                            EmbeddedYandexMapsController.YANDEX_MAPS_ALT_URL
+                                        }
+                                        else -> EmbeddedYandexMapsController.YANDEX_MAPS_TRAFFIC_URL
                                     }
                                     activeUrl = nextUrl
                                     loadErrorMessage = null
@@ -528,10 +684,10 @@ fun EmbeddedYandexMapsPane(
                                 modifier = Modifier.testTag("yandex_maps_switch_mirror_btn")
                             ) {
                                 Text(
-                                    if (activeUrl == EmbeddedYandexMapsController.YANDEX_MAPS_TRAFFIC_URL) {
-                                        "yandex.com/maps"
-                                    } else {
-                                        "yandex.ru/maps"
+                                    when {
+                                        !activeUrl.contains("map-widget") -> "Виджет"
+                                        activeUrl != EmbeddedYandexMapsController.YANDEX_MAPS_ALT_URL -> "yandex.com/maps"
+                                        else -> "yandex.ru/maps"
                                     }
                                 )
                             }
