@@ -21,6 +21,7 @@ import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -156,8 +157,8 @@ import com.example.feature.cockpit.MediaPlayerController
 import com.example.feature.cockpit.MediaState
 import com.example.protocol.carlife.CarLifeChannel
 import com.example.ui.guide.SetupGuideScreen
-import com.example.ui.settings.ExperimentalModeSettingsCard
 import com.example.ui.settings.MirroringQuickTuningCard
+import com.example.ui.settings.ScreenAndGeometrySettingsCard
 import com.example.ui.settings.ScreenKeepAliveSettingsCard
 import com.example.ui.settings.TouchSensitivitySettingsCard
 import com.example.ui.theme.CockpitIcons
@@ -956,6 +957,18 @@ fun CarLifeBridgeApp(
     val showPhoneTopBar = isMirrorOnly || effectiveSelectedTab != 0
     val defaultTab = if (isMirrorOnly) 1 else 0
 
+    BackHandler(
+        enabled = showSetupGuide ||
+            (effectiveSelectedTab == 0 && CockpitUiStateController.canNavigateBackInCockpit()) ||
+            effectiveSelectedTab != defaultTab
+    ) {
+        when {
+            showSetupGuide -> showSetupGuide = false
+            effectiveSelectedTab == 0 -> CockpitUiStateController.navigateBackInCockpit()
+            else -> selectedTab = defaultTab
+        }
+    }
+
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         containerColor = colorScheme.background,
@@ -1111,23 +1124,21 @@ fun CarLifeBridgeApp(
                             MediaPlayerController.openNotificationListenerSettings(context)
                         },
                         onHomePressed = {
-                            if (runtimeState.appMode == AppMode.SHIZUKU_COCKPIT) {
+                            if (runtimeState.appMode == AppMode.SHIZUKU_COCKPIT && !CockpitUiStateController.canNavigateBackInCockpit()) {
                                 CarLifeShizukuManager.sendKeyEventAsync(
                                     KeyEvent.KEYCODE_HOME,
                                     runtimeState.projectionStats.virtualDisplayId
                                 )
-                            } else {
-                                CarLifeAccessibilityService.instance?.performHomeAction()
                             }
+                            CockpitUiStateController.navigateHomeInCockpit()
                         },
                         onBackPressed = {
-                            if (runtimeState.appMode == AppMode.SHIZUKU_COCKPIT) {
+                            val handledInCockpit = CockpitUiStateController.navigateBackInCockpit()
+                            if (!handledInCockpit && runtimeState.appMode == AppMode.SHIZUKU_COCKPIT) {
                                 CarLifeShizukuManager.sendKeyEventAsync(
                                     KeyEvent.KEYCODE_BACK,
                                     runtimeState.projectionStats.virtualDisplayId
                                 )
-                            } else {
-                                CarLifeAccessibilityService.instance?.performBackAction()
                             }
                         },
                         isShizukuMode = runtimeState.appMode == AppMode.SHIZUKU_COCKPIT,
@@ -1203,6 +1214,8 @@ fun CarLifeBridgeApp(
                         configuredBitrateKbps = runtimeState.configuredBitrateBps / 1_000,
                         onSelectAutoResolution = {
                             val currentBitrate = runtimeState.configuredBitrateBps
+                            val applyNextSessionOnly =
+                                runtimeState.applyResolutionOnCableConnect && runtimeState.projectionStats.isRunning
                             BridgeTelemetryBus.setVideoResolutionPreference(
                                 isAuto = true,
                                 context = context
@@ -1210,48 +1223,54 @@ fun CarLifeBridgeApp(
                             val updated = BridgeTelemetryBus.runtimeState.value
                             configuredWidth = updated.configuredWidth
                             configuredHeight = updated.configuredHeight
-                            CarLifeLauncherRepository.markLauncherActiveOnDisplay(
-                                displayId = updated.projectionStats.virtualDisplayId,
-                                width = updated.configuredWidth,
-                                height = updated.configuredHeight,
-                                bitrateBps = currentBitrate
-                            )
-                            val cfgIntent = Intent(context, BridgeForegroundService::class.java).apply {
-                                action = BridgeForegroundService.ACTION_SET_VIDEO_CONFIG
-                                putExtra(BridgeForegroundService.EXTRA_AUTO_HU_RESOLUTION, true)
-                                putExtra(BridgeForegroundService.EXTRA_BITRATE, currentBitrate)
+                            if (!applyNextSessionOnly) {
+                                CarLifeLauncherRepository.markLauncherActiveOnDisplay(
+                                    displayId = updated.projectionStats.virtualDisplayId,
+                                    width = updated.configuredWidth,
+                                    height = updated.configuredHeight,
+                                    bitrateBps = currentBitrate
+                                )
+                                val cfgIntent = Intent(context, BridgeForegroundService::class.java).apply {
+                                    action = BridgeForegroundService.ACTION_SET_VIDEO_CONFIG
+                                    putExtra(BridgeForegroundService.EXTRA_AUTO_HU_RESOLUTION, true)
+                                    putExtra(BridgeForegroundService.EXTRA_BITRATE, currentBitrate)
+                                }
+                                safeStartService(context, cfgIntent)
                             }
-                            safeStartService(context, cfgIntent)
                         },
                         onSelectResolution = { w, h ->
                             configuredWidth = w
                             configuredHeight = h
                             val currentBitrate = runtimeState.configuredBitrateBps
+                            val applyNextSessionOnly =
+                                runtimeState.applyResolutionOnCableConnect && runtimeState.projectionStats.isRunning
                             BridgeTelemetryBus.setVideoResolutionPreference(
                                 isAuto = false,
                                 width = w,
                                 height = h,
                                 context = context
                             )
-                            BridgeTelemetryBus.updateState {
-                                it.copy(
-                                    projectionStats = it.projectionStats.copy(width = w, height = h)
+                            if (!applyNextSessionOnly) {
+                                BridgeTelemetryBus.updateState {
+                                    it.copy(
+                                        projectionStats = it.projectionStats.copy(width = w, height = h)
+                                    )
+                                }
+                                CarLifeLauncherRepository.markLauncherActiveOnDisplay(
+                                    displayId = runtimeState.projectionStats.virtualDisplayId,
+                                    width = w,
+                                    height = h,
+                                    bitrateBps = currentBitrate
                                 )
+                                val cfgIntent = Intent(context, BridgeForegroundService::class.java).apply {
+                                    action = BridgeForegroundService.ACTION_SET_VIDEO_CONFIG
+                                    putExtra(BridgeForegroundService.EXTRA_AUTO_HU_RESOLUTION, false)
+                                    putExtra(BridgeForegroundService.EXTRA_WIDTH, w)
+                                    putExtra(BridgeForegroundService.EXTRA_HEIGHT, h)
+                                    putExtra(BridgeForegroundService.EXTRA_BITRATE, currentBitrate)
+                                }
+                                safeStartService(context, cfgIntent)
                             }
-                            CarLifeLauncherRepository.markLauncherActiveOnDisplay(
-                                displayId = runtimeState.projectionStats.virtualDisplayId,
-                                width = w,
-                                height = h,
-                                bitrateBps = currentBitrate
-                            )
-                            val cfgIntent = Intent(context, BridgeForegroundService::class.java).apply {
-                                action = BridgeForegroundService.ACTION_SET_VIDEO_CONFIG
-                                putExtra(BridgeForegroundService.EXTRA_AUTO_HU_RESOLUTION, false)
-                                putExtra(BridgeForegroundService.EXTRA_WIDTH, w)
-                                putExtra(BridgeForegroundService.EXTRA_HEIGHT, h)
-                                putExtra(BridgeForegroundService.EXTRA_BITRATE, currentBitrate)
-                            }
-                            safeStartService(context, cfgIntent)
                         },
                         onSelectBitrate = { kbps ->
                             configuredBitrateKbps = kbps
@@ -2659,14 +2678,15 @@ private fun StatusBadgePill(isCompleted: Boolean) {
 }
 
 /**
- * Tab 3 («Настройки») — только рабочие настройки при использовании приложения:
- * 1. Общие настройки (Оформление Авто/Светлая/Тёмная, заполнение выреза камеры по USB).
- * 2. Режим работы (Кокпит | Зеркало | Shizuku + диагностика трансляции).
- * 3. Чувствительность тача (0x0006).
- * 4. Экран и питание при Зеркалировании (KeepAlive + 1% OLED + 16:9 Shizuku).
- * 5. Звук по USB AOA (0x0003 PCM + приглушение динамика).
- * 6. Параметры видеопотока H.264 (разрешение и битрейт).
- * 7. Сворачиваемый раздел «Лог пакетов и диагностика USB AOA» (без тестовых генераторов).
+ * Tab 3 («Настройки») — настройки сгруппированы по назначению без дублей:
+ * а) «Экран и геометрия» — 1280×720 без notch cutout, «Принудительный формат 16:9» (выкл.),
+ *    «Задавать разрешение потока при подключении кабеля» (выкл., со след. сессии) и пресеты потока.
+ * б) «Зеркалирование и медиа» — пресеты DPI для Зеркала, поворот YouTube (вкл.), KeepAlive/OLED,
+ *    битрейт H.264 и звук 0x0003 PCM.
+ * в) «CarLife и кокпит» — выбор режима (Кокпит | Зеркало | Shizuku), статус Shizuku, фиксация панели
+ *    приложений в CarLife, заметка о парах сплит-скрина в меню кокпита и тема (Авто | Светлая | Тёмная).
+ * г) «Навигация и кнопки» — раздельное поведение «Домой» / «Назад», кнопки на руле 0x00060008 и тач.
+ * + Сворачиваемый раздел «Лог пакетов и диагностика USB AOA».
  */
 @Composable
 private fun UnifiedSettingsAndDiagnosticsScreen(
@@ -2703,27 +2723,150 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
         )
     }
     val activeThemeMode by ThemePreferences.themeMode.collectAsState()
-    val keepAliveConfig by ScreenKeepAlivePreferences.config.collectAsStateWithLifecycle()
     val steeringWheelConfig by TouchSettingsPreferences.steeringWheelConfig.collectAsStateWithLifecycle()
+    val uiLayoutConfig by CarLifeUiLayoutPreferences.config.collectAsStateWithLifecycle()
+    val shizukuStatus by CarLifeShizukuManager.status.collectAsStateWithLifecycle()
+    val mpIsActive by MediaProjectionTokenStore.isProjectionActive.collectAsStateWithLifecycle()
+    val mpHasPending by MediaProjectionTokenStore.hasPendingToken.collectAsStateWithLifecycle()
+    val mpError by MediaProjectionTokenStore.lastError.collectAsStateWithLifecycle()
+    val mpDetail by MediaProjectionTokenStore.statusDetail.collectAsStateWithLifecycle()
     var diagnosticsExpanded by rememberSaveable { mutableStateOf(false) }
     var mirroringDiagExpanded by rememberSaveable { mutableStateOf(false) }
-    // Tab 0 (default): «Команды 0x0001 & 0x0006 (RX/TX)»
-    // Tab 1: «Видеопоток 0x0002»
     var selectedLogTab by rememberSaveable { mutableIntStateOf(0) }
+
+    if (!isMirrorOnly) {
+        LaunchedEffect(activeAppMode) {
+            CarLifeShizukuManager.refreshStatus(context)
+            if (activeAppMode == AppMode.SHIZUKU_COCKPIT) {
+                CarLifeShizukuManager.bindUserServiceIfReady(context)
+            }
+        }
+    }
+
+    val notifyServiceConfigChanged = {
+        if (state.isServiceRunning) {
+            val intent = Intent(context, BridgeForegroundService::class.java).apply {
+                action = BridgeForegroundService.ACTION_UPDATE_SCREEN_KEEP_ALIVE
+            }
+            safeStartService(context, intent)
+        }
+    }
+
+    fun selectAppMode(mode: AppMode) {
+        if (isMirrorOnly) return
+        BridgeTelemetryBus.setAppMode(mode, context)
+        when (mode) {
+            AppMode.SHIZUKU_COCKPIT -> {
+                CarLifeShizukuManager.init(context)
+                CarLifeShizukuManager.bindUserServiceIfReady(context)
+            }
+            AppMode.MIRRORING -> {
+                if (!state.isServiceRunning) {
+                    val keepAliveCfg = ScreenKeepAlivePreferences.config.value
+                    val snap = CarLifeShizukuManager.refreshStatus(context)
+                    if (keepAliveCfg.fillCameraCutoutOnUsb &&
+                        snap.isBinderAlive &&
+                        snap.hasPermission
+                    ) {
+                        CarLifeShizukuManager.init(context)
+                        CarLifeShizukuManager.bindUserServiceIfReady(context)
+                    } else {
+                        CarLifeShizukuManager.cleanupAndResetThenUnbind(context)
+                    }
+                }
+                if (!MediaProjectionTokenStore.hasValidToken.value) {
+                    onRequestMediaProjection()
+                }
+            }
+            AppMode.COCKPIT -> {
+                if (!state.isServiceRunning) {
+                    CarLifeShizukuManager.cleanupAndResetThenUnbind(context)
+                }
+            }
+        }
+        if (state.isServiceRunning) {
+            val intent = Intent(context, BridgeForegroundService::class.java).apply {
+                action = BridgeForegroundService.ACTION_SET_APP_MODE
+                putExtra(BridgeForegroundService.EXTRA_APP_MODE, mode.id)
+            }
+            safeStartService(context, intent)
+        }
+    }
 
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .widthIn(max = 680.dp),
-        contentPadding = PaddingValues(start = 16.dp, top = 6.dp, end = 16.dp, bottom = 16.dp),
+        contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // 1. Общие настройки — Оформление + Доступ к медиаплееру + Геолокация Яндекс Карт
+        // =========================================================================
+        // а) ЭКРАН И ГЕОМЕТРИЯ
+        // =========================================================================
+        item {
+            SettingsGroupHeader(
+                title = "Экран и геометрия",
+                subtitle = "Полотно 1 280 × 720 без выреза камеры, формат 16:9 и разрешение потока",
+                badge = if (uiLayoutConfig.force16by9Format) "16:9" else "1 280 × 720",
+                testTag = "settings_group_screen_geometry"
+            )
+        }
+
+        item {
+            ScreenAndGeometrySettingsCard(
+                activeAppMode = activeAppMode,
+                isAutoHuResolution = isAutoHuResolution,
+                configuredWidth = configuredWidth,
+                configuredHeight = configuredHeight,
+                applyResolutionOnCableConnect = state.applyResolutionOnCableConnect,
+                isStreamingActive = state.projectionStats.isRunning,
+                onSelectAutoResolution = onSelectAutoResolution,
+                onSelectResolution = onSelectResolution,
+                onToggleApplyResolutionOnCableConnect = { enabled ->
+                    BridgeTelemetryBus.setApplyResolutionOnCableConnect(enabled, context)
+                },
+                onNotifyServiceConfigChanged = notifyServiceConfigChanged
+            )
+        }
+
+        // =========================================================================
+        // б) ЗЕРКАЛИРОВАНИЕ И МЕДИА
+        // =========================================================================
+        item {
+            SettingsGroupHeader(
+                title = "Зеркалирование и медиа",
+                subtitle = "Пресеты DPI, поворот YouTube, KeepAlive, кодек H.264 и звук 0x0003",
+                badge = "${configuredBitrateKbps} КБ/С",
+                testTag = "settings_group_mirroring_media"
+            )
+        }
+
+        item {
+            MirroringQuickTuningCard(
+                activeAppMode = activeAppMode,
+                configuredWidth = configuredWidth,
+                configuredHeight = configuredHeight,
+                onNotifyServiceConfigChanged = notifyServiceConfigChanged,
+                onOpenConnectionTab = onOpenConnectionTab
+            )
+        }
+
+        if (activeAppMode == AppMode.MIRRORING) {
+            item {
+                ScreenKeepAliveSettingsCard(
+                    keepAliveState = state.screenKeepAliveState,
+                    hasOverlayPermission = checklistStatus.step2OverlayGranted,
+                    onOpenOverlaySettings = onOpenOverlaySettings,
+                    onNotifyServiceConfigChanged = notifyServiceConfigChanged
+                )
+            }
+        }
+
         item {
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag("theme_mode_card"),
+                    .testTag("h264_video_stream_params_card"),
                 shape = RoundedCornerShape(14.dp),
                 colors = CardDefaults.cardColors(containerColor = colorScheme.surface),
                 elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
@@ -2733,7 +2876,7 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -2742,1049 +2885,53 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Общие настройки",
+                                text = "Кодек и битрейт H.264",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = colorScheme.onSurface
                             )
                             Text(
-                                text = when {
-                                    isMirrorOnly -> "Оформление VW MIB3 и область камеры • Mirror Only"
-                                    activeAppMode == AppMode.MIRRORING -> "Оформление VW MIB3 и отображение области выреза камеры"
-                                    else -> "Оформление VW MIB3 и геометрия окна приложений"
-                                },
+                                text = "Для чёткого интерфейса 2ГИС и видео рекомендуется 2 000 кбит/с",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = colorScheme.onSurfaceVariant
                             )
                         }
                         Spacer(modifier = Modifier.width(8.dp))
                         VwStatusBadge(
-                            label = activeThemeMode.label,
+                            label = "30 FPS • VBR",
                             tone = VwBadgeTone.WAITING
                         )
                     }
 
-                    // Переключатель «Оформление»: Авто | Светлая | Тёмная
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(colorScheme.background)
-                            .border(1.dp, colorScheme.outline, RoundedCornerShape(12.dp))
-                            .padding(3.dp)
-                            .testTag("theme_mode_segmented_control"),
-                        horizontalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        ThemeMode.entries.forEach { mode ->
-                            val selected = activeThemeMode == mode
-                            val tag = when (mode) {
-                                ThemeMode.SYSTEM -> "theme_mode_system_btn"
-                                ThemeMode.LIGHT -> "theme_mode_light_btn"
-                                ThemeMode.DARK -> "theme_mode_dark_btn"
-                            }
-                            val bgColor by animateColorAsState(
-                                targetValue = if (selected) colorScheme.primary else Color.Transparent,
-                                animationSpec = tween(durationMillis = 180),
-                                label = "theme_seg_bg"
-                            )
-                            val txtColor by animateColorAsState(
-                                targetValue = if (selected) colorScheme.onPrimary else colorScheme.onSurfaceVariant,
-                                animationSpec = tween(durationMillis = 180),
-                                label = "theme_seg_txt"
-                            )
-                            val indicatorColor by animateColorAsState(
-                                targetValue = if (selected) {
-                                    if (vw.isDark) Color.White.copy(alpha = 0.85f) else vw.accentBlue
-                                } else {
-                                    Color.Transparent
-                                },
-                                animationSpec = tween(durationMillis = 180),
-                                label = "theme_seg_line"
-                            )
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 48.dp)
-                                    .clip(RoundedCornerShape(9.dp))
-                                    .background(bgColor)
-                                    .clickable {
-                                        ThemePreferences.setThemeMode(mode, context)
-                                    }
-                                    .testTag(tag),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center
-                            ) {
-                                Text(
-                                    text = mode.label,
-                                    style = MaterialTheme.typography.labelLarge.copy(
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-                                    ),
-                                    color = txtColor,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Spacer(modifier = Modifier.height(3.dp))
-                                Box(
-                                    modifier = Modifier
-                                        .width(24.dp)
-                                        .height(2.dp)
-                                        .clip(RoundedCornerShape(1.dp))
-                                        .background(indicatorColor)
-                                )
-                            }
-                        }
-                    }
-
-                    // Тумблер «Фиксировать окно приложений в CarLife»
-                    val uiLayoutConfig by CarLifeUiLayoutPreferences.config.collectAsStateWithLifecycle()
-                    val baseGeometry = remember(
-                        state.configuredWidth,
-                        state.configuredHeight,
-                        uiLayoutConfig.pinAppsWindowInCarLife,
-                        uiLayoutConfig.force16by9Format
-                    ) {
-                        CarLifeViewportCalculator.computeWorkspaceGeometry(
-                            totalWidthPx = state.configuredWidth.coerceAtLeast(1280),
-                            totalHeightPx = state.configuredHeight.coerceAtLeast(720),
-                            pinAppsWindowInCarLife = uiLayoutConfig.pinAppsWindowInCarLife,
-                            isCarLifeContentActive = true,
-                            force16by9Format = uiLayoutConfig.force16by9Format
-                        )
-                    }
-                    val activePreviewRect = if (uiLayoutConfig.force16by9Format) {
-                        baseGeometry.aspectFittedContentRect
-                    } else {
-                        baseGeometry.carLifeContainerRect
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(colorScheme.background)
-                            .border(1.dp, colorScheme.outline, RoundedCornerShape(10.dp))
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(end = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Text(
-                                text = "Фиксировать окно приложений в CarLife",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = colorScheme.onSurface
-                            )
-                            Text(
-                                text = formatNumberWithMutedZeros(
-                                    text = if (uiLayoutConfig.pinAppsWindowInCarLife) {
-                                        "Вкл — панель приложений закреплена слева, окно CarLife автоматически подгоняется в свободную область (${formatDimensionsWithThousands(activePreviewRect.width, activePreviewRect.height)}) без обрезания"
-                                    } else {
-                                        "Выкл — панель приложений скрывается при открытии CarLife-контента, рабочая область расширяется до панели кнопок (${formatDimensionsWithThousands(activePreviewRect.width, activePreviewRect.height)})"
-                                    },
-                                    normalColor = colorScheme.onSurfaceVariant,
-                                    mutedZeroColor = vw.textMuted
-                                ),
-                                style = MaterialTheme.typography.labelSmall.tabular()
-                            )
-                        }
-                        Switch(
-                            checked = uiLayoutConfig.pinAppsWindowInCarLife,
-                            onCheckedChange = { pinned ->
-                                CarLifeUiLayoutPreferences.setPinAppsWindowInCarLife(context, pinned)
-                                if (state.isServiceRunning) {
-                                    val updateIntent = Intent(context, BridgeForegroundService::class.java).apply {
-                                        action = BridgeForegroundService.ACTION_UPDATE_SCREEN_KEEP_ALIVE
-                                    }
-                                    safeStartService(context, updateIntent)
-                                }
-                            },
-                            modifier = Modifier.testTag("pin_apps_window_carlife_switch"),
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = colorScheme.onPrimary,
-                                checkedTrackColor = colorScheme.primary,
-                                uncheckedThumbColor = colorScheme.onSurfaceVariant,
-                                uncheckedTrackColor = colorScheme.surfaceVariant
-                            )
-                        )
-                    }
-
-                    // Тумблер «Заполнять область выреза камеры при подключении USB» (только для режима Зеркало)
-                    if (activeAppMode == AppMode.MIRRORING) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(colorScheme.background)
-                                .border(1.dp, colorScheme.outline, RoundedCornerShape(10.dp))
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(end = 12.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                Text(
-                                    text = "Заполнять область выреза камеры при подключении USB",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = colorScheme.onSurface
-                                )
-                                Text(
-                                    text = if (keepAliveConfig.fillCameraCutoutOnUsb) {
-                                        "Вкл — расширяет окно на вырез камеры при активном USB"
-                                    } else {
-                                        "Выкл (рекомендуется) — базовое полотно 1 280 × 720 без выреза камеры (notch cutout)"
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Switch(
-                                checked = keepAliveConfig.fillCameraCutoutOnUsb,
-                                onCheckedChange = { enabled ->
-                                    ScreenKeepAlivePreferences.updateConfig(context) {
-                                        it.copy(fillCameraCutoutOnUsb = enabled)
-                                    }
-                                    if (state.isServiceRunning) {
-                                        val updateIntent = Intent(context, BridgeForegroundService::class.java).apply {
-                                            action = BridgeForegroundService.ACTION_UPDATE_SCREEN_KEEP_ALIVE
-                                        }
-                                        safeStartService(context, updateIntent)
-                                    }
-                                },
-                                modifier = Modifier.testTag("fill_camera_cutout_usb_switch"),
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = colorScheme.onPrimary,
-                                    checkedTrackColor = colorScheme.primary,
-                                    uncheckedThumbColor = colorScheme.onSurfaceVariant,
-                                    uncheckedTrackColor = colorScheme.surfaceVariant
-                                )
-                            )
-                        }
-                    }
-
-                    // Раздел «Кнопки на руле» — инверсия треков Вперёд / Назад (0x00060008)
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(colorScheme.background)
-                            .border(1.dp, colorScheme.outline, RoundedCornerShape(10.dp))
-                            .padding(horizontal = 12.dp, vertical = 10.dp)
-                            .testTag("steering_wheel_settings_section"),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "Кнопки на руле (0x00060008)",
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                color = colorScheme.onSurface
-                            )
-                            VwStatusBadge(
-                                label = if (steeringWheelConfig.swapTrackButtons) "ИНВЕРСИЯ" else "ШТАТНО",
-                                tone = if (steeringWheelConfig.swapTrackButtons) VwBadgeTone.ACTIVE else VwBadgeTone.WAITING
-                            )
-                        }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(end = 12.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                Text(
-                                    text = "Поменять местами Вперёд / Назад",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = colorScheme.onSurface
-                                )
-                                Text(
-                                    text = if (steeringWheelConfig.swapTrackButtons) {
-                                        "Вкл — коды 15 (0x0F) / 7 и 16 (0x10) / 6 поменяны местами без пересборки"
-                                    } else {
-                                        "Выкл — 15 (0x0F) / 7 = Предыдущий трек, 16 (0x10) / 6 = Следующий трек, 20 (0x14) = OK / Пауза"
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Switch(
-                                checked = steeringWheelConfig.swapTrackButtons,
-                                onCheckedChange = { enabled ->
-                                    TouchSettingsPreferences.setSwapSteeringWheelTrackButtons(enabled, context)
-                                },
-                                modifier = Modifier.testTag("swap_steering_wheel_tracks_switch"),
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = colorScheme.onPrimary,
-                                    checkedTrackColor = colorScheme.primary,
-                                    uncheckedThumbColor = colorScheme.onSurfaceVariant,
-                                    uncheckedTrackColor = colorScheme.surfaceVariant
-                                )
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // 2. Тип подключения и параметры режима работы
-        item {
-            val shizukuStatus by CarLifeShizukuManager.status.collectAsStateWithLifecycle()
-            val mpIsActive by MediaProjectionTokenStore.isProjectionActive.collectAsStateWithLifecycle()
-            val mpHasPending by MediaProjectionTokenStore.hasPendingToken.collectAsStateWithLifecycle()
-            val mpError by MediaProjectionTokenStore.lastError.collectAsStateWithLifecycle()
-            val mpDetail by MediaProjectionTokenStore.statusDetail.collectAsStateWithLifecycle()
-
-            if (!isMirrorOnly) {
-                LaunchedEffect(activeAppMode) {
-                    CarLifeShizukuManager.refreshStatus(context)
-                    if (activeAppMode == AppMode.SHIZUKU_COCKPIT) {
-                        CarLifeShizukuManager.bindUserServiceIfReady(context)
-                    }
-                }
-            }
-
-            fun selectAppMode(mode: AppMode) {
-                if (isMirrorOnly) return
-                BridgeTelemetryBus.setAppMode(mode, context)
-                when (mode) {
-                    AppMode.SHIZUKU_COCKPIT -> {
-                        CarLifeShizukuManager.init(context)
-                        CarLifeShizukuManager.bindUserServiceIfReady(context)
-                    }
-                    AppMode.MIRRORING -> {
-                        if (!state.isServiceRunning) {
-                            val keepAliveCfg = ScreenKeepAlivePreferences.config.value
-                            val snap = CarLifeShizukuManager.refreshStatus(context)
-                            if (keepAliveCfg.fillCameraCutoutOnUsb &&
-                                snap.isBinderAlive &&
-                                snap.hasPermission
-                            ) {
-                                CarLifeShizukuManager.init(context)
-                                CarLifeShizukuManager.bindUserServiceIfReady(context)
-                            } else {
-                                CarLifeShizukuManager.cleanupAndResetThenUnbind(context)
-                            }
-                        }
-                        if (!MediaProjectionTokenStore.hasValidToken.value) {
-                            onRequestMediaProjection()
-                        }
-                    }
-                    AppMode.COCKPIT -> {
-                        if (!state.isServiceRunning) {
-                            CarLifeShizukuManager.cleanupAndResetThenUnbind(context)
-                        }
-                    }
-                }
-                if (state.isServiceRunning) {
-                    val intent = Intent(context, BridgeForegroundService::class.java).apply {
-                        action = BridgeForegroundService.ACTION_SET_APP_MODE
-                        putExtra(BridgeForegroundService.EXTRA_APP_MODE, mode.id)
-                    }
-                    safeStartService(context, intent)
-                }
-            }
-
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("app_mode_switcher_card"),
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = colorScheme.surface),
-                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-                border = BorderStroke(1.dp, colorScheme.outline)
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = if (isMirrorOnly) {
-                                    "Jetta Mirror • Только Зеркалирование"
-                                } else {
-                                    "Режим работы"
-                                },
-                                style = MaterialTheme.typography.titleMedium,
-                                color = colorScheme.onSurface
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = if (isMirrorOnly) {
-                                    "Облегчённая сборка: прямой захват экрана 30 FPS + звук 0x0003 без лаунчера и Shizuku"
-                                } else {
-                                    "Кокпит с картой, Зеркалирование экрана или Shizuku-навигатор"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        VwStatusBadge(
-                            label = if (isMirrorOnly) {
-                                "MIRROR ONLY"
-                            } else {
-                                when (activeAppMode) {
-                                    AppMode.COCKPIT -> "Кокпит"
-                                    AppMode.MIRRORING -> "Зеркало"
-                                    AppMode.SHIZUKU_COCKPIT -> "Shizuku"
-                                }
-                            },
-                            tone = VwBadgeTone.ACTIVE
+                        SelectableOptionButton(
+                            label = "800 кбит/с",
+                            selected = configuredBitrateKbps == 800,
+                            testTag = "bitrate_800k_btn",
+                            onClick = { onSelectBitrate(800) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        SelectableOptionButton(
+                            label = "1 200 кбит/с",
+                            selected = configuredBitrateKbps == 1200,
+                            testTag = "bitrate_1200k_btn",
+                            onClick = { onSelectBitrate(1200) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        SelectableOptionButton(
+                            label = "2 000 кбит/с",
+                            selected = configuredBitrateKbps == 2000,
+                            testTag = "bitrate_2000k_btn",
+                            onClick = { onSelectBitrate(2000) },
+                            modifier = Modifier.weight(1f)
                         )
                     }
-
-                    if (!isMirrorOnly) {
-                        // Единый горизонтальный сегментированный контрол VW MIB3 (Кокпит | Зеркало | Shizuku)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(colorScheme.background)
-                                .border(1.dp, colorScheme.outline, RoundedCornerShape(12.dp))
-                                .padding(3.dp),
-                            horizontalArrangement = Arrangement.spacedBy(3.dp)
-                        ) {
-                            AppMode.entries.forEach { mode ->
-                                val isSelected = activeAppMode == mode
-                                val tag = when (mode) {
-                                    AppMode.COCKPIT -> "app_mode_cockpit_btn"
-                                    AppMode.MIRRORING -> "app_mode_mirroring_btn"
-                                    AppMode.SHIZUKU_COCKPIT -> "app_mode_shizuku_cockpit_btn"
-                                }
-                                val shortLabel = when (mode) {
-                                    AppMode.COCKPIT -> "Кокпит"
-                                    AppMode.MIRRORING -> "Зеркало"
-                                    AppMode.SHIZUKU_COCKPIT -> "Shizuku"
-                                }
-                                val segmentBg by animateColorAsState(
-                                    targetValue = if (isSelected) colorScheme.primary else Color.Transparent,
-                                    animationSpec = tween(durationMillis = 180),
-                                    label = "mode_seg_bg"
-                                )
-                                val segmentText by animateColorAsState(
-                                    targetValue = if (isSelected) colorScheme.onPrimary else colorScheme.onSurfaceVariant,
-                                    animationSpec = tween(durationMillis = 180),
-                                    label = "mode_seg_text"
-                                )
-                                val bottomLine by animateColorAsState(
-                                    targetValue = if (isSelected) {
-                                        if (vw.isDark) Color.White.copy(alpha = 0.85f) else vw.accentBlue
-                                    } else {
-                                        Color.Transparent
-                                    },
-                                    animationSpec = tween(durationMillis = 180),
-                                    label = "mode_seg_line"
-                                )
-                                Column(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .heightIn(min = 48.dp)
-                                        .clip(RoundedCornerShape(9.dp))
-                                        .background(segmentBg)
-                                        .selectable(
-                                            selected = isSelected,
-                                            onClick = { selectAppMode(mode) },
-                                            role = Role.RadioButton
-                                        )
-                                        .testTag(tag),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.Center
-                                ) {
-                                    Text(
-                                        text = shortLabel,
-                                        style = MaterialTheme.typography.labelLarge.copy(
-                                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
-                                        ),
-                                        color = segmentText,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Spacer(modifier = Modifier.height(3.dp))
-                                    Box(
-                                        modifier = Modifier
-                                            .width(26.dp)
-                                            .height(2.5.dp)
-                                            .clip(RoundedCornerShape(2.dp))
-                                            .background(bottomLine)
-                                    )
-                                }
-                            }
-                        }
-
-                        // Описание активного типа подключения и его рабочих параметров
-                        Surface(
-                            color = colorScheme.surfaceVariant,
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, colorScheme.outline)
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = activeModeSpec.headline,
-                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                        color = colorScheme.onSurface,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    VwStatusBadge(
-                                        label = "${activeReadiness.grantedRequiredCount}/${activeReadiness.totalRequiredCount}",
-                                        tone = if (activeReadiness.allMandatoryReady) VwBadgeTone.ACTIVE else VwBadgeTone.WAITING
-                                    )
-                                }
-                                Text(
-                                    text = activeModeSpec.summary,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colorScheme.onSurfaceVariant
-                                )
-                                Text(
-                                    text = when (activeAppMode) {
-                                        AppMode.COCKPIT ->
-                                            "В дороге: панель VW 250 px слева, сетка приложений и встроенная карта; тач работает напрямую, ниже доступны настройки звука 0x0003 и видео H.264."
-                                        AppMode.MIRRORING ->
-                                            "В дороге: полная трансляция экрана 30 FPS; ниже активны настройки чувствительности тача Accessibility и KeepAlive / 1% OLED."
-                                        AppMode.SHIZUKU_COCKPIT ->
-                                            "В дороге: Навигатор/2ГИС на втором дисплее + левая панель VW поверх; ниже отображаются параметры Shizuku, звука 0x0003 и видео H.264."
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = vw.onInfoContainer
-                                )
-                                if (!activeReadiness.allMandatoryReady) {
-                                    Text(
-                                        text = "Не хватает для старта: ${activeReadiness.missingRequiredLabels.joinToString(", ")}",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        color = colorScheme.error
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    // Диагностика Зеркалирования по 5 узлам (открыта в режиме Зеркало или при ошибке, сворачиваема в остальных)
-                    val projStats = state.projectionStats
-                    val audioStatsForDiag = state.audioCaptureStats
-                    val hasRecordAudioForDiag = remember(audioStatsForDiag.hasRecordAudioPermission, checklistStatus) {
-                        CarLifeAudioCaptureManager.hasRecordAudioPermission(context)
-                    }
-                    val effectiveDiagnosticError = mpError ?: projStats.lastMediaProjectionError
-                    val showMirroringDetails = activeAppMode == AppMode.MIRRORING ||
-                        effectiveDiagnosticError != null ||
-                        audioStatsForDiag.isSilenceWarningActive ||
-                        mirroringDiagExpanded
-
-                    val diagBorderColor = when {
-                        effectiveDiagnosticError != null -> colorScheme.error.copy(alpha = 0.7f)
-                        audioStatsForDiag.isSilenceWarningActive -> vw.statusWarningDot.copy(alpha = 0.7f)
-                        else -> colorScheme.outline
-                    }
-                    val disableSpeakerMuteNow = {
-                        BridgeTelemetryBus.setMutePhoneSpeakerDuringUsbAudio(false, context)
-                        if (state.isServiceRunning) {
-                            val muteIntent = Intent(context, BridgeForegroundService::class.java).apply {
-                                action = BridgeForegroundService.ACTION_SET_MUTE_PHONE_SPEAKER
-                                putExtra(BridgeForegroundService.EXTRA_MUTE_PHONE_SPEAKER, false)
-                            }
-                            safeStartService(context, muteIntent)
-                        }
-                    }
-
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("mediaprojection_diagnostic_panel"),
-                        color = colorScheme.background,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, diagBorderColor)
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(12.dp)
-                                .testTag("mirroring_health_panel"),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable { mirroringDiagExpanded = !mirroringDiagExpanded },
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "Состояние трансляции (5 узлов)",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = colorScheme.onSurface,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                VwStatusBadge(
-                                    label = when {
-                                        projStats.usingMediaProjection || mpIsActive -> "MP LIVE"
-                                        mpHasPending -> "ТОКЕН ГОТОВ"
-                                        effectiveDiagnosticError != null -> "ОШИБКА MP"
-                                        else -> if (projStats.isRunning) "АКТИВЕН" else "ГОТОВ"
-                                    },
-                                    tone = when {
-                                        effectiveDiagnosticError != null -> VwBadgeTone.ERROR
-                                        projStats.usingMediaProjection || mpIsActive || projStats.isRunning -> VwBadgeTone.ACTIVE
-                                        else -> VwBadgeTone.WAITING
-                                    }
-                                )
-                                Icon(
-                                    imageVector = if (showMirroringDetails) {
-                                        Icons.Default.KeyboardArrowUp
-                                    } else {
-                                        Icons.Default.KeyboardArrowDown
-                                    },
-                                    contentDescription = "Показать диагностику трансляции",
-                                    tint = colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(start = 4.dp)
-                                )
-                            }
-
-                            AnimatedVisibility(visible = showMirroringDetails) {
-                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    // Узел 1: Режим
-                                    MirroringNodeStatusRow(
-                                        index = "1",
-                                        label = "Режим",
-                                        statusBadge = when (activeAppMode) {
-                                            AppMode.COCKPIT -> "КОКПИТ"
-                                            AppMode.MIRRORING -> "ЗЕРКАЛО"
-                                            AppMode.SHIZUKU_COCKPIT -> "SHIZUKU"
-                                        },
-                                        badgePositive = true,
-                                        detail = activeAppMode.title +
-                                            if (activeAppMode == AppMode.MIRRORING) " • откат в Кокпит заблокирован" else ""
-                                    )
-
-                                    // Узел 2: FGS + MediaProjection (видео в Зеркале / звук 0x0003 в остальных режимах)
-                                    val fgsMpOk = projStats.usingMediaProjection || mpIsActive
-                                    val mpRequiredForMode = activeAppMode == AppMode.MIRRORING
-                                    val fgsBadge = when {
-                                        fgsMpOk && projStats.isMediaProjectionFgsActive -> "FGS+MP ОК"
-                                        fgsMpOk -> "MP LIVE"
-                                        !mpRequiredForMode && projStats.isRunning -> "ВИДЕО ОК"
-                                        !mpRequiredForMode -> "ЗВУК ОПЦ."
-                                        projStats.isMediaProjectionFgsActive -> "FGS ОК"
-                                        mpHasPending -> "ТОКЕН ЖДЁТ"
-                                        else -> "ОЖИД. MP"
-                                    }
-                                    MirroringNodeStatusRow(
-                                        index = "2",
-                                        label = if (mpRequiredForMode) "FGS + MediaProjection" else "Захват экрана / звука",
-                                        statusBadge = fgsBadge,
-                                        badgePositive = fgsMpOk || !mpRequiredForMode,
-                                        detail = if (mpRequiredForMode) {
-                                            "${projStats.mediaProjectionState} • FGS=${if (projStats.isMediaProjectionFgsActive) "ДА" else "НЕТ"} ($mpDetail)"
-                                        } else {
-                                            "Видеопоток без MP • $mpDetail"
-                                        }
-                                    )
-
-                                    // Узел 3: Видео H.264, 30 FPS и ориентация экрана
-                                    val orientationLabel = when {
-                                        projStats.phoneScreenWidth > 0 && projStats.phoneScreenHeight > 0 ->
-                                            "${if (projStats.isPhoneLandscape) "Альбомная" else "Портретная"} ${projStats.phoneScreenWidth}×${projStats.phoneScreenHeight}"
-                                        else -> "Ожидание экрана"
-                                    }
-                                    val vdLabel = if (projStats.usingMediaProjection && projStats.virtualDisplayId != Display.DEFAULT_DISPLAY) {
-                                        "VD #${projStats.virtualDisplayId} (${projStats.virtualDisplayDpi} dpi)"
-                                    } else if (activeAppMode == AppMode.MIRRORING) {
-                                        "VD не создан (ожидание MP)"
-                                    } else {
-                                        "VD #${projStats.virtualDisplayId} (${projStats.width}×${projStats.height})"
-                                    }
-                                    val fpsBadgeText = if (projStats.actualFps > 0f) {
-                                        "${"%.1f".format(projStats.actualFps)} FPS"
-                                    } else if (projStats.isRunning) {
-                                        "${projStats.fps} FPS"
-                                    } else {
-                                        "СТОП"
-                                    }
-                                    val lowLatencyTag = if (projStats.isLowLatencyEncoderActive) " • LowLatency" else ""
-                                    val droppedTotal = maxOf(projStats.droppedVideoPFrames, state.droppedVideoPFrames)
-                                    val dropTag = if (droppedTotal > 0L) " • сброс P: $droppedTotal" else " • 0 потерь"
-                                    val screenTag = if (projStats.isPhoneScreenOff || state.screenKeepAliveState.isPhoneScreenOff) {
-                                        " • Экран погашен (KeepAlive)"
-                                    } else {
-                                        ""
-                                    }
-                                    MirroringNodeStatusRow(
-                                        index = "3",
-                                        label = "Видео H.264 / 30 FPS",
-                                        statusBadge = fpsBadgeText,
-                                        badgePositive = projStats.isRunning && (projStats.actualFps == 0f || projStats.actualFps <= 35f),
-                                        detail = "${projStats.width}×${projStats.height} • ${projStats.idrPerSec} IDR/с$lowLatencyTag$dropTag$screenTag • $vdLabel • $orientationLabel"
-                                    )
-
-                                    // Узел 4: Тач 0x0006 (зависит от типа подключения)
-                                    val a11yOk = checklistStatus.step3AccessibilityEnabled
-                                    val shizukuTouchOk = shizukuStatus.isBinderAlive && shizukuStatus.hasPermission
-                                    MirroringNodeStatusRow(
-                                        index = "4",
-                                        label = when (activeAppMode) {
-                                            AppMode.COCKPIT -> "Тач 0x0006 (Кокпит)"
-                                            AppMode.MIRRORING -> "Тач 0x0006 (A11y)"
-                                            AppMode.SHIZUKU_COCKPIT -> "Тач 0x0006 (Shizuku)"
-                                        },
-                                        statusBadge = when (activeAppMode) {
-                                            AppMode.COCKPIT -> "ПРЯМОЙ"
-                                            AppMode.MIRRORING -> if (a11yOk) "ВКЛ" else "ВЫКЛ"
-                                            AppMode.SHIZUKU_COCKPIT -> if (shizukuTouchOk) "SHIZUKU" else "НЕТ SHIZUKU"
-                                        },
-                                        badgePositive = when (activeAppMode) {
-                                            AppMode.COCKPIT -> true
-                                            AppMode.MIRRORING -> a11yOk
-                                            AppMode.SHIZUKU_COCKPIT -> shizukuTouchOk
-                                        },
-                                        detail = projStats.lastTouchDiagnostic
-                                    )
-
-                                    // Узел 5: Аудио 0x0003
-                                    val audioOk = audioStatsForDiag.isCapturing && !audioStatsForDiag.isSilenceWarningActive
-                                    val audioBadge = when {
-                                        audioStatsForDiag.isSilenceWarningActive -> "ТИШИНА"
-                                        audioStatsForDiag.isCapturing -> "PCM ON"
-                                        !hasRecordAudioForDiag -> "НЕТ ПРАВ"
-                                        else -> "ГОТОВ"
-                                    }
-                                    val speakerNote = if (audioStatsForDiag.isPhoneSpeakerMutedByBridge) {
-                                        "динамик 0 (сохр. ${audioStatsForDiag.savedPhoneMusicVolume ?: 0})"
-                                    } else {
-                                        "громкость=${audioStatsForDiag.currentMusicVolume ?: "—"}"
-                                    }
-                                    MirroringNodeStatusRow(
-                                        index = "5",
-                                        label = "Аудио 0x0003 PCM",
-                                        statusBadge = audioBadge,
-                                        badgePositive = audioOk || (hasRecordAudioForDiag && !audioStatsForDiag.isSilenceWarningActive),
-                                        detail = "PCM: ${audioStatsForDiag.sentPcmPackets} пак. • тишина: ${audioStatsForDiag.skippedSilentPackets} • $speakerNote"
-                                    )
-
-                                    if (!effectiveDiagnosticError.isNullOrBlank()) {
-                                        Text(
-                                            text = "Причина / ошибка: $effectiveDiagnosticError",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = colorScheme.error,
-                                            modifier = Modifier.testTag("mediaprojection_diagnostic_error")
-                                        )
-                                    }
-
-                                    if (audioStatsForDiag.isSilenceWarningActive && !audioStatsForDiag.silenceWarningMessage.isNullOrBlank()) {
-                                        Surface(
-                                            color = vw.warningContainer,
-                                            shape = RoundedCornerShape(10.dp),
-                                            border = BorderStroke(1.dp, vw.statusWarningDot.copy(alpha = 0.6f)),
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .testTag("mute_silence_warning_banner")
-                                        ) {
-                                            Column(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(10.dp),
-                                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                                            ) {
-                                                Text(
-                                                    text = audioStatsForDiag.silenceWarningMessage,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = vw.onWarningContainer
-                                                )
-                                                FilledTonalButton(
-                                                    onClick = disableSpeakerMuteNow,
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .heightIn(min = 48.dp)
-                                                        .testTag("disable_mute_silence_warning_btn"),
-                                                    shape = RoundedCornerShape(8.dp),
-                                                    colors = ButtonDefaults.filledTonalButtonColors(
-                                                        containerColor = vw.statusWarningDot.copy(alpha = 0.22f),
-                                                        contentColor = vw.onWarningContainer
-                                                    )
-                                                ) {
-                                                    Text(
-                                                        text = "Отключить приглушение динамика",
-                                                        fontWeight = FontWeight.SemiBold
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    val needsConnectionSetup = !activeReadiness.allMandatoryReady ||
-                                        (activeAppMode == AppMode.MIRRORING && (!projStats.usingMediaProjection || !effectiveDiagnosticError.isNullOrBlank()))
-                                    if (needsConnectionSetup) {
-                                        FilledTonalButton(
-                                            onClick = onOpenConnectionTab,
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .heightIn(min = 48.dp)
-                                                .testTag("settings_open_connection_tab_btn"),
-                                            shape = RoundedCornerShape(10.dp),
-                                            colors = ButtonDefaults.filledTonalButtonColors(
-                                                containerColor = colorScheme.primaryContainer,
-                                                contentColor = colorScheme.onPrimaryContainer
-                                            )
-                                        ) {
-                                            Text(
-                                                text = "Настроить доступы для «${activeAppMode.shortConnectionLabel()}» в «Подключении»",
-                                                fontWeight = FontWeight.SemiBold
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
                 }
             }
         }
 
-        // 3 & 4. Рабочие параметры, специфичные для выбранного типа подключения
-        val notifyServiceConfigChanged = {
-            if (state.isServiceRunning) {
-                val intent = Intent(context, BridgeForegroundService::class.java).apply {
-                    action = BridgeForegroundService.ACTION_UPDATE_SCREEN_KEEP_ALIVE
-                }
-                safeStartService(context, intent)
-            }
-        }
-        when (activeAppMode) {
-            AppMode.MIRRORING -> {
-                // Быстрая подстройка масштаба (DPI 180/384/320/280), вписывания (Без обрезания / 16:9) и альбомной ориентации
-                item {
-                    MirroringQuickTuningCard(
-                        activeAppMode = activeAppMode,
-                        configuredWidth = configuredWidth,
-                        configuredHeight = configuredHeight,
-                        onNotifyServiceConfigChanged = notifyServiceConfigChanged,
-                        onOpenConnectionTab = onOpenConnectionTab
-                    )
-                }
-
-                // Чувствительность тача (0x0006) — актуальна только для режима «Зеркало»
-                item {
-                    TouchSensitivitySettingsCard()
-                }
-
-                // Экран и питание — KeepAlive + 1% OLED для режима «Зеркало»
-                item {
-                    ScreenKeepAliveSettingsCard(
-                        keepAliveState = state.screenKeepAliveState,
-                        hasOverlayPermission = checklistStatus.step2OverlayGranted,
-                        onOpenOverlaySettings = onOpenOverlaySettings,
-                        onNotifyServiceConfigChanged = notifyServiceConfigChanged
-                    )
-                }
-            }
-
-            AppMode.COCKPIT -> {
-                item {
-                    Card(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("cockpit_mode_runtime_card"),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = CardDefaults.cardColors(containerColor = colorScheme.surface),
-                        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-                        border = BorderStroke(1.dp, colorScheme.outline)
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "Параметры режима «Кокпит»",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = colorScheme.onSurface,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                VwStatusBadge(label = "КОКПИТ", tone = VwBadgeTone.ACTIVE)
-                            }
-                            Text(
-                                text = "Левая панель VW (250 px) и встроенная Яндекс Карта работают на отдельном VirtualDisplay. Касания экрана ГУ и клавиши на руле (HOME, BACK, NAVI, SEEK±, OK) обрабатываются напрямую.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colorScheme.onSurfaceVariant
-                            )
-                            Surface(
-                                color = colorScheme.background,
-                                shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, colorScheme.outline)
-                            ) {
-                                Text(
-                                    text = "Настройки чувствительности Accessibility-тача и затемнения 1% OLED скрыты, так как они используются только в типе подключения «Зеркало».",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colorScheme.onSurfaceVariant,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(10.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-
-                item {
-                    ExperimentalModeSettingsCard(
-                        configuredWidth = configuredWidth,
-                        configuredHeight = configuredHeight,
-                        onNotifyServiceConfigChanged = notifyServiceConfigChanged
-                    )
-                }
-            }
-
-            AppMode.SHIZUKU_COCKPIT -> {
-                item {
-                    val shizukuStatus by CarLifeShizukuManager.status.collectAsStateWithLifecycle()
-                    val shizukuOk = shizukuStatus.isBinderAlive && shizukuStatus.hasPermission
-                    Card(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("shizuku_mode_runtime_card"),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = CardDefaults.cardColors(containerColor = colorScheme.surface),
-                        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-                        border = BorderStroke(1.dp, colorScheme.outline)
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Параметры режима «Кокпит + Shizuku»",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = "Виртуальный экран #${state.projectionStats.virtualDisplayId} • оверлей панели VW 250 px",
-                                        style = MaterialTheme.typography.labelSmall.tabular(),
-                                        color = colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                Spacer(modifier = Modifier.width(8.dp))
-                                VwStatusBadge(
-                                    label = shizukuStatus.statusLabel,
-                                    tone = if (shizukuOk) VwBadgeTone.ACTIVE else VwBadgeTone.WAITING,
-                                    modifier = Modifier.testTag("shizuku_status_badge")
-                                )
-                            }
-
-                            Text(
-                                text = "${shizukuStatus.statusLabel} • ${shizukuStatus.detailMessage}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (shizukuOk) vw.onSuccessContainer else colorScheme.onSurfaceVariant,
-                                modifier = Modifier.testTag("shizuku_status_detail")
-                            )
-
-                            FilledTonalButton(
-                                onClick = {
-                                    if (shizukuOk) {
-                                        CarLifeShizukuManager.bindUserServiceIfReady(context)
-                                    } else {
-                                        onOpenConnectionTab()
-                                    }
-                                },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp)
-                                    .testTag("request_shizuku_permission_btn"),
-                                shape = RoundedCornerShape(10.dp),
-                                colors = ButtonDefaults.filledTonalButtonColors(
-                                    containerColor = if (shizukuOk) vw.successContainer else colorScheme.primaryContainer,
-                                    contentColor = if (shizukuOk) vw.onSuccessContainer else colorScheme.onPrimaryContainer
-                                )
-                            ) {
-                                Text(
-                                    text = when {
-                                        shizukuOk && shizukuStatus.isUserServiceBound ->
-                                            "Shizuku подключён (Переподключить UserService)"
-                                        shizukuOk ->
-                                            "Подключить Shizuku UserService"
-                                        else ->
-                                            "Включить Shizuku во вкладке «Подключение»"
-                                    },
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-
-                            Surface(
-                                color = colorScheme.background,
-                                shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, colorScheme.outline)
-                            ) {
-                                Text(
-                                    text = "Навигатор и 2ГИС запускаются на отдельном виртуальном экране, а рулевые клавиши HOME/BACK и тач идут напрямую через Shizuku. Настройки Accessibility-тача и затемнения 1% OLED скрыты (только для «Зеркало»).",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colorScheme.onSurfaceVariant,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(10.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-
-                item {
-                    ExperimentalModeSettingsCard(
-                        configuredWidth = configuredWidth,
-                        configuredHeight = configuredHeight,
-                        onNotifyServiceConfigChanged = notifyServiceConfigChanged
-                    )
-                }
-            }
-        }
-
-        // 5. Звук по USB AOA (канал 0x0003, общий для всех типов подключения)
         item {
             val audioStats = state.audioCaptureStats
             val hasRecordAudioPerm = remember(audioStats.hasRecordAudioPermission, checklistStatus) {
@@ -3830,7 +2977,7 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = "Общий параметр для всех режимов • 48 кГц Stereo 16-bit PCM • Требует RECORD_AUDIO + MediaProjection",
+                                text = "48 кГц Stereo 16-bit PCM • Требует RECORD_AUDIO + MediaProjection",
                                 style = MaterialTheme.typography.labelSmall.tabular(),
                                 color = colorScheme.onSurfaceVariant
                             )
@@ -3868,7 +3015,6 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
                         }
                     }
 
-                    // Тумблер «Глушить динамик телефона при USB-звуке»
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -3895,7 +3041,7 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
                                 text = if (audioStats.isPhoneSpeakerMutedByBridge) {
                                     "Динамик заглушен (сохр. громкость: ${audioStats.savedPhoneMusicVolume ?: 0}); вернётся при отключении USB"
                                 } else {
-                                    "Сохраняет STREAM_MUSIC, ставит 0 и восстанавливает при остановке/отключении USB"
+                                    "Сохраняет STREAM_MUSIC, ставит 0 и восстанавливает при отключении USB"
                                 },
                                 style = MaterialTheme.typography.labelSmall.tabular(),
                                 color = if (audioStats.isPhoneSpeakerMutedByBridge) vw.onSuccessContainer else colorScheme.onSurfaceVariant
@@ -4014,12 +3160,23 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
             }
         }
 
-        // 6. Параметры видеопотока H.264 (разрешение и битрейт)
+        // =========================================================================
+        // в) CARLIFE И КОКПИТ
+        // =========================================================================
+        item {
+            SettingsGroupHeader(
+                title = "CarLife и кокпит",
+                subtitle = "Режим работы, Shizuku, панель приложений, split-screen и оформление",
+                badge = activeAppMode.title.uppercase(),
+                testTag = "settings_group_carlife_cockpit"
+            )
+        }
+
         item {
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag("h264_video_stream_params_card"),
+                    .testTag("app_mode_switcher_card"),
                 shape = RoundedCornerShape(14.dp),
                 colors = CardDefaults.cardColors(containerColor = colorScheme.surface),
                 elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
@@ -4036,113 +3193,886 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "Параметры видеопотока H.264",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = colorScheme.onSurface,
-                            modifier = Modifier.weight(1f)
-                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Режим работы CarLife",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = colorScheme.onSurface
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "Кокпит со встроенным 2ГИС, Зеркалирование экрана или Shizuku-лаунчер",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colorScheme.onSurfaceVariant
+                            )
+                        }
                         Spacer(modifier = Modifier.width(8.dp))
                         VwStatusBadge(
-                            label = "30 FPS • VBR",
+                            label = when (activeAppMode) {
+                                AppMode.COCKPIT -> "Кокпит"
+                                AppMode.MIRRORING -> "Зеркало"
+                                AppMode.SHIZUKU_COCKPIT -> "Shizuku"
+                            },
+                            tone = VwBadgeTone.ACTIVE
+                        )
+                    }
+
+                    if (!isMirrorOnly) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(colorScheme.background)
+                                .border(1.dp, colorScheme.outline, RoundedCornerShape(12.dp))
+                                .padding(3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            AppMode.entries.forEach { mode ->
+                                val isSelected = activeAppMode == mode
+                                val tag = when (mode) {
+                                    AppMode.COCKPIT -> "app_mode_cockpit_btn"
+                                    AppMode.MIRRORING -> "app_mode_mirroring_btn"
+                                    AppMode.SHIZUKU_COCKPIT -> "app_mode_shizuku_cockpit_btn"
+                                }
+                                val shortLabel = when (mode) {
+                                    AppMode.COCKPIT -> "Кокпит"
+                                    AppMode.MIRRORING -> "Зеркало"
+                                    AppMode.SHIZUKU_COCKPIT -> "Shizuku"
+                                }
+                                val segmentBg by animateColorAsState(
+                                    targetValue = if (isSelected) colorScheme.primary else Color.Transparent,
+                                    animationSpec = tween(durationMillis = 180),
+                                    label = "mode_seg_bg"
+                                )
+                                val segmentText by animateColorAsState(
+                                    targetValue = if (isSelected) colorScheme.onPrimary else colorScheme.onSurfaceVariant,
+                                    animationSpec = tween(durationMillis = 180),
+                                    label = "mode_seg_text"
+                                )
+                                val bottomLine by animateColorAsState(
+                                    targetValue = if (isSelected) {
+                                        if (vw.isDark) Color.White.copy(alpha = 0.85f) else vw.accentBlue
+                                    } else {
+                                        Color.Transparent
+                                    },
+                                    animationSpec = tween(durationMillis = 180),
+                                    label = "mode_seg_line"
+                                )
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .clip(RoundedCornerShape(9.dp))
+                                        .background(segmentBg)
+                                        .selectable(
+                                            selected = isSelected,
+                                            onClick = { selectAppMode(mode) },
+                                            role = Role.RadioButton
+                                        )
+                                        .testTag(tag),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center
+                                ) {
+                                    Text(
+                                        text = shortLabel,
+                                        style = MaterialTheme.typography.labelLarge.copy(
+                                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                                        ),
+                                        color = segmentText,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Spacer(modifier = Modifier.height(3.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .width(26.dp)
+                                            .height(2.5.dp)
+                                            .clip(RoundedCornerShape(2.dp))
+                                            .background(bottomLine)
+                                    )
+                                }
+                            }
+                        }
+
+                        Surface(
+                            color = colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, colorScheme.outline)
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = activeModeSpec.headline,
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                        color = colorScheme.onSurface,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    VwStatusBadge(
+                                        label = "${activeReadiness.grantedRequiredCount}/${activeReadiness.totalRequiredCount}",
+                                        tone = if (activeReadiness.allMandatoryReady) VwBadgeTone.ACTIVE else VwBadgeTone.WAITING
+                                    )
+                                }
+                                Text(
+                                    text = activeModeSpec.summary,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = when (activeAppMode) {
+                                        AppMode.COCKPIT ->
+                                            "Левая панель VW (250 px), сетка приложений, раздельный экран и встроенная карта 2ГИС работают напрямую."
+                                        AppMode.MIRRORING ->
+                                            "Полная трансляция экрана 30 FPS с настройкой чувствительности тача, DPI и KeepAlive."
+                                        AppMode.SHIZUKU_COCKPIT ->
+                                            "2ГИС, YouTube и пары раздельного экрана на виртуальном дисплее с панелью VW поверх."
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = vw.onInfoContainer
+                                )
+                                if (!activeReadiness.allMandatoryReady) {
+                                    Text(
+                                        text = "Не хватает для старта: ${activeReadiness.missingRequiredLabels.joinToString(", ")}",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = colorScheme.error
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Статус Shizuku (актуально для Кокпит + Shizuku)
+                    val shizukuOk = shizukuStatus.isBinderAlive && shizukuStatus.hasPermission
+                    if (activeAppMode == AppMode.SHIZUKU_COCKPIT) {
+                        Surface(
+                            color = colorScheme.background,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, colorScheme.outline),
+                            modifier = Modifier.testTag("shizuku_mode_runtime_card")
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Shizuku VirtualDisplay #${state.projectionStats.virtualDisplayId}",
+                                        style = MaterialTheme.typography.labelLarge.tabular(),
+                                        color = colorScheme.onSurface,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    VwStatusBadge(
+                                        label = shizukuStatus.statusLabel,
+                                        tone = if (shizukuOk) VwBadgeTone.ACTIVE else VwBadgeTone.WAITING,
+                                        modifier = Modifier.testTag("shizuku_status_badge")
+                                    )
+                                }
+                                Text(
+                                    text = shizukuStatus.detailMessage,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (shizukuOk) vw.onSuccessContainer else colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.testTag("shizuku_status_detail")
+                                )
+                                FilledTonalButton(
+                                    onClick = {
+                                        if (shizukuOk) {
+                                            CarLifeShizukuManager.bindUserServiceIfReady(context)
+                                        } else {
+                                            onOpenConnectionTab()
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("request_shizuku_permission_btn"),
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = if (shizukuOk) vw.successContainer else colorScheme.primaryContainer,
+                                        contentColor = if (shizukuOk) vw.onSuccessContainer else colorScheme.onPrimaryContainer
+                                    )
+                                ) {
+                                    Text(
+                                        text = when {
+                                            shizukuOk && shizukuStatus.isUserServiceBound ->
+                                                "Shizuku подключён (Переподключить UserService)"
+                                            shizukuOk ->
+                                                "Подключить Shizuku UserService"
+                                            else ->
+                                                "Включить Shizuku во вкладке «Подключение»"
+                                        },
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Диагностика трансляции (5 узлов)
+                    val projStats = state.projectionStats
+                    val audioStatsForDiag = state.audioCaptureStats
+                    val hasRecordAudioForDiag = remember(audioStatsForDiag.hasRecordAudioPermission, checklistStatus) {
+                        CarLifeAudioCaptureManager.hasRecordAudioPermission(context)
+                    }
+                    val effectiveDiagnosticError = mpError ?: projStats.lastMediaProjectionError
+                    val showMirroringDetails = activeAppMode == AppMode.MIRRORING ||
+                        effectiveDiagnosticError != null ||
+                        audioStatsForDiag.isSilenceWarningActive ||
+                        mirroringDiagExpanded
+
+                    val diagBorderColor = when {
+                        effectiveDiagnosticError != null -> colorScheme.error.copy(alpha = 0.7f)
+                        audioStatsForDiag.isSilenceWarningActive -> vw.statusWarningDot.copy(alpha = 0.7f)
+                        else -> colorScheme.outline
+                    }
+                    val disableSpeakerMuteNow = {
+                        BridgeTelemetryBus.setMutePhoneSpeakerDuringUsbAudio(false, context)
+                        if (state.isServiceRunning) {
+                            val muteIntent = Intent(context, BridgeForegroundService::class.java).apply {
+                                action = BridgeForegroundService.ACTION_SET_MUTE_PHONE_SPEAKER
+                                putExtra(BridgeForegroundService.EXTRA_MUTE_PHONE_SPEAKER, false)
+                            }
+                            safeStartService(context, muteIntent)
+                        }
+                    }
+
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("mediaprojection_diagnostic_panel"),
+                        color = colorScheme.background,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, diagBorderColor)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp)
+                                .testTag("mirroring_health_panel"),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { mirroringDiagExpanded = !mirroringDiagExpanded },
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Состояние трансляции (5 узлов)",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                VwStatusBadge(
+                                    label = when {
+                                        projStats.usingMediaProjection || mpIsActive -> "MP LIVE"
+                                        mpHasPending -> "ТОКЕН ГОТОВ"
+                                        effectiveDiagnosticError != null -> "ОШИБКА MP"
+                                        else -> if (projStats.isRunning) "АКТИВЕН" else "ГОТОВ"
+                                    },
+                                    tone = when {
+                                        effectiveDiagnosticError != null -> VwBadgeTone.ERROR
+                                        projStats.usingMediaProjection || mpIsActive || projStats.isRunning -> VwBadgeTone.ACTIVE
+                                        else -> VwBadgeTone.WAITING
+                                    }
+                                )
+                                Icon(
+                                    imageVector = if (showMirroringDetails) {
+                                        Icons.Default.KeyboardArrowUp
+                                    } else {
+                                        Icons.Default.KeyboardArrowDown
+                                    },
+                                    contentDescription = "Показать диагностику трансляции",
+                                    tint = colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(start = 4.dp)
+                                )
+                            }
+
+                            AnimatedVisibility(visible = showMirroringDetails) {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    MirroringNodeStatusRow(
+                                        index = "1",
+                                        label = "Режим",
+                                        statusBadge = when (activeAppMode) {
+                                            AppMode.COCKPIT -> "КОКПИТ"
+                                            AppMode.MIRRORING -> "ЗЕРКАЛО"
+                                            AppMode.SHIZUKU_COCKPIT -> "SHIZUKU"
+                                        },
+                                        badgePositive = true,
+                                        detail = activeAppMode.title
+                                    )
+
+                                    val fgsMpOk = projStats.usingMediaProjection || mpIsActive
+                                    val mpRequiredForMode = activeAppMode == AppMode.MIRRORING
+                                    val fgsBadge = when {
+                                        fgsMpOk && projStats.isMediaProjectionFgsActive -> "FGS+MP ОК"
+                                        fgsMpOk -> "MP LIVE"
+                                        !mpRequiredForMode && projStats.isRunning -> "ВИДЕО ОК"
+                                        !mpRequiredForMode -> "ЗВУК ОПЦ."
+                                        projStats.isMediaProjectionFgsActive -> "FGS ОК"
+                                        mpHasPending -> "ТОКЕН ЖДЁТ"
+                                        else -> "ОЖИД. MP"
+                                    }
+                                    MirroringNodeStatusRow(
+                                        index = "2",
+                                        label = if (mpRequiredForMode) "FGS + MediaProjection" else "Захват экрана / звука",
+                                        statusBadge = fgsBadge,
+                                        badgePositive = fgsMpOk || !mpRequiredForMode,
+                                        detail = if (mpRequiredForMode) {
+                                            "${projStats.mediaProjectionState} • FGS=${if (projStats.isMediaProjectionFgsActive) "ДА" else "НЕТ"} ($mpDetail)"
+                                        } else {
+                                            "Видеопоток без MP • $mpDetail"
+                                        }
+                                    )
+
+                                    val orientationLabel = when {
+                                        projStats.phoneScreenWidth > 0 && projStats.phoneScreenHeight > 0 ->
+                                            "${if (projStats.isPhoneLandscape) "Альбомная" else "Портретная"} ${projStats.phoneScreenWidth}×${projStats.phoneScreenHeight}"
+                                        else -> "Ожидание экрана"
+                                    }
+                                    val vdLabel = if (projStats.usingMediaProjection && projStats.virtualDisplayId != Display.DEFAULT_DISPLAY) {
+                                        "VD #${projStats.virtualDisplayId} (${projStats.virtualDisplayDpi} dpi)"
+                                    } else if (activeAppMode == AppMode.MIRRORING) {
+                                        "VD не создан (ожидание MP)"
+                                    } else {
+                                        "VD #${projStats.virtualDisplayId} (${projStats.width}×${projStats.height})"
+                                    }
+                                    val fpsBadgeText = if (projStats.actualFps > 0f) {
+                                        "${"%.1f".format(projStats.actualFps)} FPS"
+                                    } else if (projStats.isRunning) {
+                                        "${projStats.fps} FPS"
+                                    } else {
+                                        "СТОП"
+                                    }
+                                    val lowLatencyTag = if (projStats.isLowLatencyEncoderActive) " • LowLatency" else ""
+                                    val droppedTotal = maxOf(projStats.droppedVideoPFrames, state.droppedVideoPFrames)
+                                    val dropTag = if (droppedTotal > 0L) " • сброс P: $droppedTotal" else " • 0 потерь"
+                                    val screenTag = if (projStats.isPhoneScreenOff || state.screenKeepAliveState.isPhoneScreenOff) {
+                                        " • Экран погашен (KeepAlive)"
+                                    } else {
+                                        ""
+                                    }
+                                    MirroringNodeStatusRow(
+                                        index = "3",
+                                        label = "Видео H.264 / 30 FPS",
+                                        statusBadge = fpsBadgeText,
+                                        badgePositive = projStats.isRunning && (projStats.actualFps == 0f || projStats.actualFps <= 35f),
+                                        detail = "${projStats.width}×${projStats.height} • ${projStats.idrPerSec} IDR/с$lowLatencyTag$dropTag$screenTag • $vdLabel • $orientationLabel"
+                                    )
+
+                                    val a11yOk = checklistStatus.step3AccessibilityEnabled
+                                    val shizukuTouchOk = shizukuStatus.isBinderAlive && shizukuStatus.hasPermission
+                                    MirroringNodeStatusRow(
+                                        index = "4",
+                                        label = when (activeAppMode) {
+                                            AppMode.COCKPIT -> "Тач 0x0006 (Кокпит)"
+                                            AppMode.MIRRORING -> "Тач 0x0006 (A11y)"
+                                            AppMode.SHIZUKU_COCKPIT -> "Тач 0x0006 (Shizuku)"
+                                        },
+                                        statusBadge = when (activeAppMode) {
+                                            AppMode.COCKPIT -> "ПРЯМОЙ"
+                                            AppMode.MIRRORING -> if (a11yOk) "ВКЛ" else "ВЫКЛ"
+                                            AppMode.SHIZUKU_COCKPIT -> if (shizukuTouchOk) "SHIZUKU" else "НЕТ SHIZUKU"
+                                        },
+                                        badgePositive = when (activeAppMode) {
+                                            AppMode.COCKPIT -> true
+                                            AppMode.MIRRORING -> a11yOk
+                                            AppMode.SHIZUKU_COCKPIT -> shizukuTouchOk
+                                        },
+                                        detail = projStats.lastTouchDiagnostic
+                                    )
+
+                                    val audioOk = audioStatsForDiag.isCapturing && !audioStatsForDiag.isSilenceWarningActive
+                                    val audioBadge = when {
+                                        audioStatsForDiag.isSilenceWarningActive -> "ТИШИНА"
+                                        audioStatsForDiag.isCapturing -> "PCM ON"
+                                        !hasRecordAudioForDiag -> "НЕТ ПРАВ"
+                                        else -> "ГОТОВ"
+                                    }
+                                    val speakerNote = if (audioStatsForDiag.isPhoneSpeakerMutedByBridge) {
+                                        "динамик 0 (сохр. ${audioStatsForDiag.savedPhoneMusicVolume ?: 0})"
+                                    } else {
+                                        "громкость=${audioStatsForDiag.currentMusicVolume ?: "—"}"
+                                    }
+                                    MirroringNodeStatusRow(
+                                        index = "5",
+                                        label = "Аудио 0x0003 PCM",
+                                        statusBadge = audioBadge,
+                                        badgePositive = audioOk || (hasRecordAudioForDiag && !audioStatsForDiag.isSilenceWarningActive),
+                                        detail = "PCM: ${audioStatsForDiag.sentPcmPackets} пак. • тишина: ${audioStatsForDiag.skippedSilentPackets} • $speakerNote"
+                                    )
+
+                                    if (!effectiveDiagnosticError.isNullOrBlank()) {
+                                        Text(
+                                            text = "Причина / ошибка: $effectiveDiagnosticError",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colorScheme.error,
+                                            modifier = Modifier.testTag("mediaprojection_diagnostic_error")
+                                        )
+                                    }
+
+                                    if (audioStatsForDiag.isSilenceWarningActive && !audioStatsForDiag.silenceWarningMessage.isNullOrBlank()) {
+                                        Surface(
+                                            color = vw.warningContainer,
+                                            shape = RoundedCornerShape(10.dp),
+                                            border = BorderStroke(1.dp, vw.statusWarningDot.copy(alpha = 0.6f)),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("mute_silence_warning_banner")
+                                        ) {
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(10.dp),
+                                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Text(
+                                                    text = audioStatsForDiag.silenceWarningMessage,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = vw.onWarningContainer
+                                                )
+                                                FilledTonalButton(
+                                                    onClick = disableSpeakerMuteNow,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .heightIn(min = 48.dp)
+                                                        .testTag("disable_mute_silence_warning_btn"),
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                                        containerColor = vw.statusWarningDot.copy(alpha = 0.22f),
+                                                        contentColor = vw.onWarningContainer
+                                                    )
+                                                ) {
+                                                    Text(
+                                                        text = "Отключить приглушение динамика",
+                                                        fontWeight = FontWeight.SemiBold
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    val needsConnectionSetup = !activeReadiness.allMandatoryReady ||
+                                        (activeAppMode == AppMode.MIRRORING && (!projStats.usingMediaProjection || !effectiveDiagnosticError.isNullOrBlank()))
+                                    if (needsConnectionSetup) {
+                                        FilledTonalButton(
+                                            onClick = onOpenConnectionTab,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 48.dp)
+                                                .testTag("settings_open_connection_tab_btn"),
+                                            shape = RoundedCornerShape(10.dp),
+                                            colors = ButtonDefaults.filledTonalButtonColors(
+                                                containerColor = colorScheme.primaryContainer,
+                                                contentColor = colorScheme.onPrimaryContainer
+                                            )
+                                        ) {
+                                            Text(
+                                                text = "Настроить доступы для «${activeAppMode.shortConnectionLabel()}» в «Подключении»",
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            val baseGeometry = remember(
+                state.configuredWidth,
+                state.configuredHeight,
+                uiLayoutConfig.pinAppsWindowInCarLife,
+                uiLayoutConfig.force16by9Format
+            ) {
+                CarLifeViewportCalculator.computeWorkspaceGeometry(
+                    totalWidthPx = state.configuredWidth.coerceAtLeast(1280),
+                    totalHeightPx = state.configuredHeight.coerceAtLeast(720),
+                    pinAppsWindowInCarLife = uiLayoutConfig.pinAppsWindowInCarLife,
+                    isCarLifeContentActive = true,
+                    force16by9Format = uiLayoutConfig.force16by9Format
+                )
+            }
+            val activePreviewRect = if (uiLayoutConfig.force16by9Format) {
+                baseGeometry.aspectFittedContentRect
+            } else {
+                baseGeometry.carLifeContainerRect
+            }
+
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("theme_mode_card"),
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = colorScheme.surface),
+                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                border = BorderStroke(1.dp, colorScheme.outline)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Окно приложений и тема VW MIB3",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Фиксация панели CarLife, пары split-screen и оформление интерфейса",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        VwStatusBadge(
+                            label = activeThemeMode.label,
                             tone = VwBadgeTone.WAITING
                         )
                     }
 
-                    val activeCockpitDpi = CockpitProjectionManager.computeCockpitDensityDpi(configuredWidth)
-                    val formattedResolution = formatDimensionsWithThousands(configuredWidth, configuredHeight)
-                    Text(
-                        text = formatNumberWithMutedZeros(
-                            text = if (isAutoHuResolution) {
-                                "Разрешение экрана ГУ: Авто (от ГУ) • Кодек $formattedResolution • $activeCockpitDpi dpi"
-                            } else {
-                                "Разрешение экрана ГУ (ручной выбор): $formattedResolution • $activeCockpitDpi dpi"
-                            },
-                            normalColor = colorScheme.onSurfaceVariant,
-                            mutedZeroColor = vw.textMuted
-                        ),
-                        style = MaterialTheme.typography.labelMedium.tabular()
-                    )
-
-                    SelectableOptionButton(
-                        label = "Авто (от ГУ) — по умолчанию",
-                        selected = isAutoHuResolution,
-                        testTag = "res_auto_hu_btn",
-                        onClick = onSelectAutoResolution,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
+                    // Тумблер «Фиксировать окно приложений в CarLife» (default ON)
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(colorScheme.background)
+                            .border(1.dp, colorScheme.outline, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        SelectableOptionButton(
-                            label = "800 × 480",
-                            selected = !isAutoHuResolution && configuredWidth == 800 && configuredHeight == 480,
-                            testTag = "res_480p_btn",
-                            onClick = { onSelectResolution(800, 480) },
-                            modifier = Modifier.weight(1f)
-                        )
-                        SelectableOptionButton(
-                            label = "1 024 × 600",
-                            selected = !isAutoHuResolution && configuredWidth == 1024 && configuredHeight == 600,
-                            testTag = "res_600p_btn",
-                            onClick = { onSelectResolution(1024, 600) },
-                            modifier = Modifier.weight(1f)
-                        )
-                        SelectableOptionButton(
-                            label = "1 024 × 800",
-                            selected = !isAutoHuResolution && configuredWidth == 1024 && configuredHeight == 800,
-                            testTag = "res_800p_btn",
-                            onClick = { onSelectResolution(1024, 800) },
-                            modifier = Modifier.weight(1f)
-                        )
-                        SelectableOptionButton(
-                            label = "1 280 × 720",
-                            selected = !isAutoHuResolution && configuredWidth == 1280 && configuredHeight == 720,
-                            testTag = "res_720p_btn",
-                            onClick = { onSelectResolution(1280, 720) },
-                            modifier = Modifier.weight(1f)
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "Фиксировать окно приложений в CarLife",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colorScheme.onSurface
+                            )
+                            Text(
+                                text = formatNumberWithMutedZeros(
+                                    text = if (uiLayoutConfig.pinAppsWindowInCarLife) {
+                                        "Вкл — панель приложений закреплена слева, окно CarLife вписано в (${formatDimensionsWithThousands(activePreviewRect.width, activePreviewRect.height)}) без обрезания"
+                                    } else {
+                                        "Выкл — панель скрывается при открытии контента, область расширяется до (${formatDimensionsWithThousands(activePreviewRect.width, activePreviewRect.height)})"
+                                    },
+                                    normalColor = colorScheme.onSurfaceVariant,
+                                    mutedZeroColor = vw.textMuted
+                                ),
+                                style = MaterialTheme.typography.labelSmall.tabular()
+                            )
+                        }
+                        Switch(
+                            checked = uiLayoutConfig.pinAppsWindowInCarLife,
+                            onCheckedChange = { pinned ->
+                                CarLifeUiLayoutPreferences.setPinAppsWindowInCarLife(context, pinned)
+                                notifyServiceConfigChanged()
+                            },
+                            modifier = Modifier.testTag("pin_apps_window_carlife_switch"),
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = colorScheme.onPrimary,
+                                checkedTrackColor = colorScheme.primary,
+                                uncheckedThumbColor = colorScheme.onSurfaceVariant,
+                                uncheckedTrackColor = colorScheme.surfaceVariant
+                            )
                         )
                     }
 
-                    Text(
-                        text = "Битрейт кодека (рекомендуется 2 000 кбит/с для чёткой карты)",
-                        style = MaterialTheme.typography.labelMedium.tabular(),
-                        color = colorScheme.onSurfaceVariant
-                    )
+                    Surface(
+                        color = colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, colorScheme.outline)
+                    ) {
+                        Text(
+                            text = "Раздельный экран: сохранение, переименование, удаление и запуск пар («2ГИС + Медиа», «2ГИС + YouTube») доступны прямо в меню кокпита без дополнительной боковой панели.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = vw.onInfoContainer,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
 
+                    // Переключатель «Оформление»: Авто | Светлая | Тёмная
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(colorScheme.background)
+                            .border(1.dp, colorScheme.outline, RoundedCornerShape(12.dp))
+                            .padding(3.dp)
+                            .testTag("theme_mode_segmented_control"),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        ThemeMode.entries.forEach { mode ->
+                            val selected = activeThemeMode == mode
+                            val tag = when (mode) {
+                                ThemeMode.SYSTEM -> "theme_mode_system_btn"
+                                ThemeMode.LIGHT -> "theme_mode_light_btn"
+                                ThemeMode.DARK -> "theme_mode_dark_btn"
+                            }
+                            val bgColor by animateColorAsState(
+                                targetValue = if (selected) colorScheme.primary else Color.Transparent,
+                                animationSpec = tween(durationMillis = 180),
+                                label = "theme_seg_bg"
+                            )
+                            val txtColor by animateColorAsState(
+                                targetValue = if (selected) colorScheme.onPrimary else colorScheme.onSurfaceVariant,
+                                animationSpec = tween(durationMillis = 180),
+                                label = "theme_seg_txt"
+                            )
+                            val indicatorColor by animateColorAsState(
+                                targetValue = if (selected) {
+                                    if (vw.isDark) Color.White.copy(alpha = 0.85f) else vw.accentBlue
+                                } else {
+                                    Color.Transparent
+                                },
+                                animationSpec = tween(durationMillis = 180),
+                                label = "theme_seg_line"
+                            )
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(bgColor)
+                                    .clickable {
+                                        ThemePreferences.setThemeMode(mode, context)
+                                    }
+                                    .testTag(tag),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                Text(
+                                    text = mode.label,
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                                    ),
+                                    color = txtColor,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Spacer(modifier = Modifier.height(3.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .width(24.dp)
+                                        .height(2.dp)
+                                        .clip(RoundedCornerShape(1.dp))
+                                        .background(indicatorColor)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // =========================================================================
+        // г) НАВИГАЦИЯ И КНОПКИ
+        // =========================================================================
+        item {
+            SettingsGroupHeader(
+                title = "Навигация и кнопки",
+                subtitle = "Разделённые Домой/Назад, кнопки на руле 0x00060008 и тач",
+                badge = if (steeringWheelConfig.swapTrackButtons) "РУЛЬ: ИНВ." else "РУЛЬ: ОК",
+                testTag = "settings_group_navigation_buttons"
+            )
+        }
+
+        item {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("steering_wheel_settings_section"),
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = colorScheme.surface),
+                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                border = BorderStroke(1.dp, colorScheme.outline)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        SelectableOptionButton(
-                            label = "800 кбит/с",
-                            selected = configuredBitrateKbps == 800,
-                            testTag = "bitrate_800k_btn",
-                            onClick = { onSelectBitrate(800) },
-                            modifier = Modifier.weight(1f)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Навигация кокпита и руль (0x00060008)",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Раздельная логика «Назад» / «Домой» и назначение кнопок на руле",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        VwStatusBadge(
+                            label = if (steeringWheelConfig.swapTrackButtons) "ИНВЕРСИЯ" else "ШТАТНО",
+                            tone = if (steeringWheelConfig.swapTrackButtons) VwBadgeTone.ACTIVE else VwBadgeTone.WAITING
                         )
-                        SelectableOptionButton(
-                            label = "1 200 кбит/с",
-                            selected = configuredBitrateKbps == 1200,
-                            testTag = "bitrate_1200k_btn",
-                            onClick = { onSelectBitrate(1200) },
-                            modifier = Modifier.weight(1f)
+                    }
+
+                    Surface(
+                        color = colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, colorScheme.outline)
+                    ) {
+                        Text(
+                            text = "• «Домой»: открывает меню приложений кокпита без завершения активной сессии.\n• «Назад»: выполняет шаг назад внутри диалогов, 2ГИС или split-screen без выхода из приложения.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colorScheme.onSurfaceVariant,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                                .testTag("cockpit_navigation_policy_note")
                         )
-                        SelectableOptionButton(
-                            label = "2 000 кбит/с",
-                            selected = configuredBitrateKbps == 2000,
-                            testTag = "bitrate_2000k_btn",
-                            onClick = { onSelectBitrate(2000) },
-                            modifier = Modifier.weight(1f)
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(colorScheme.background)
+                            .border(1.dp, colorScheme.outline, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "Поменять местами Вперёд / Назад",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colorScheme.onSurface
+                            )
+                            Text(
+                                text = if (steeringWheelConfig.swapTrackButtons) {
+                                    "Вкл — коды 15 (0x0F) / 7 и 16 (0x10) / 6 поменяны местами"
+                                } else {
+                                    "Выкл — 15/7 = Предыдущий трек, 16/6 = Следующий трек, 20 = OK / Пауза"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = steeringWheelConfig.swapTrackButtons,
+                            onCheckedChange = { enabled ->
+                                TouchSettingsPreferences.setSwapSteeringWheelTrackButtons(enabled, context)
+                            },
+                            modifier = Modifier.testTag("swap_steering_wheel_tracks_switch"),
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = colorScheme.onPrimary,
+                                checkedTrackColor = colorScheme.primary,
+                                uncheckedThumbColor = colorScheme.onSurfaceVariant,
+                                uncheckedTrackColor = colorScheme.surfaceVariant
+                            )
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(colorScheme.background)
+                            .border(1.dp, colorScheme.outline, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "Показывать коды клавиш руля (Toast)",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colorScheme.onSurface
+                            )
+                            Text(
+                                text = if (steeringWheelConfig.showKeyCodesToast) {
+                                    "Вкл — при нажатии всплывает «Руль: code=XX (0x..) → Действие»"
+                                } else {
+                                    "Выкл — коды записываются только в диагностику ниже"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = steeringWheelConfig.showKeyCodesToast,
+                            onCheckedChange = { enabled ->
+                                TouchSettingsPreferences.setShowSteeringWheelKeyCodesToast(enabled, context)
+                            },
+                            modifier = Modifier.testTag("steering_wheel_toast_switch"),
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = colorScheme.onPrimary,
+                                checkedTrackColor = colorScheme.primary,
+                                uncheckedThumbColor = colorScheme.onSurfaceVariant,
+                                uncheckedTrackColor = colorScheme.surfaceVariant
+                            )
                         )
                     }
                 }
             }
         }
 
-        // 7. Сворачиваемый раздел «Лог пакетов и диагностика USB AOA» (живой лог без тестовых кнопок)
+        if (activeAppMode == AppMode.MIRRORING) {
+            item {
+                TouchSensitivitySettingsCard()
+            }
+        }
+
+        // =========================================================================
+        // д) ЛОГ ПАКЕТОВ И ДИАГНОСТИКА USB AOA (сворачиваемый раздел)
+        // =========================================================================
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -4237,54 +4167,6 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
                         )
                     }
 
-                    // Тумблер «Показывать коды клавиш руля (Toast)» (включён по умолчанию)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(colorScheme.background)
-                            .border(1.dp, colorScheme.outline, RoundedCornerShape(10.dp))
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(end = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Text(
-                                text = "Показывать коды клавиш руля (Toast)",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = colorScheme.onSurface
-                            )
-                            Text(
-                                text = if (steeringWheelConfig.showKeyCodesToast) {
-                                    "Вкл — при нажатии на руле всплывает «Руль: code=XX (0x..) → Действие»"
-                                } else {
-                                    "Выкл — коды клавиш 0x00060008 записываются только в строку «Последняя клавиша руля»"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(
-                            checked = steeringWheelConfig.showKeyCodesToast,
-                            onCheckedChange = { enabled ->
-                                TouchSettingsPreferences.setShowSteeringWheelKeyCodesToast(enabled, context)
-                            },
-                            modifier = Modifier.testTag("steering_wheel_toast_switch"),
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = colorScheme.onPrimary,
-                                checkedTrackColor = colorScheme.primary,
-                                uncheckedThumbColor = colorScheme.onSurfaceVariant,
-                                uncheckedTrackColor = colorScheme.surfaceVariant
-                            )
-                        )
-                    }
-
                     AnimatedVisibility(visible = diagnosticsExpanded) {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             ProjectionEngineCard(
@@ -4301,7 +4183,6 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
 
                             ChannelMultiplexerGrid(channelCounts = state.channelFrameCounts)
 
-                            // Тумблер «Логировать пакеты в UI» прямо над журналом
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -4454,6 +4335,42 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SettingsGroupHeader(
+    title: String,
+    subtitle: String,
+    badge: String,
+    testTag: String
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 6.dp, bottom = 2.dp)
+            .testTag(testTag),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                color = colorScheme.primary
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = colorScheme.onSurfaceVariant
+            )
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+        VwStatusBadge(
+            label = badge,
+            tone = VwBadgeTone.WAITING
+        )
     }
 }
 

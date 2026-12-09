@@ -2771,11 +2771,11 @@ class CockpitProjectionManager(
                             sent || isShizukuLauncherGridVisible
                         }
                         AppMode.COCKPIT -> {
-                            CockpitUiStateController.showGrid()
+                            CockpitUiStateController.navigateHomeInCockpit()
                             runCatching { cockpitPresentation?.show() }
                             cockpitPresentation?.window?.decorView?.postInvalidate()
                             _stats.update {
-                                it.copy(statusMessage = "Cockpit HardKey -> HOME (сетка приложений)")
+                                it.copy(statusMessage = "Cockpit HardKey -> Домой (сетка приложений)")
                             }
                             true
                         }
@@ -2794,31 +2794,25 @@ class CockpitProjectionManager(
                         }
                         AppMode.SHIZUKU_COCKPIT -> {
                             val vDisplayId = virtualDisplay?.display?.displayId ?: _stats.value.virtualDisplayId
-                            val sent = CarLifeShizukuManager.sendKeyEvent(KeyEvent.KEYCODE_BACK, vDisplayId)
-                            _stats.update {
-                                it.copy(statusMessage = "Shizuku HardKey -> BACK KeyCode=${KeyEvent.KEYCODE_BACK} (VD #$vDisplayId)")
-                            }
-                            sent
-                        }
-                        AppMode.COCKPIT -> {
-                            val handledInCockpit = CockpitUiStateController.handleCockpitBack()
-                            val decorHandled = if (!handledInCockpit) {
-                                val decorView = cockpitPresentation?.window?.decorView
-                                if (decorView != null) {
-                                    val now = SystemClock.uptimeMillis()
-                                    val downEvent = KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK, 0)
-                                    val upEvent = KeyEvent(now, now + 15L, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK, 0)
-                                    decorView.dispatchKeyEvent(downEvent) || decorView.dispatchKeyEvent(upEvent)
-                                } else {
-                                    false
-                                }
+                            val handledInCockpit = CockpitUiStateController.navigateBackInCockpit()
+                            val handled = if (handledInCockpit) {
+                                true
+                            } else if (!isShizukuLauncherGridVisible) {
+                                CarLifeShizukuManager.sendKeyEvent(KeyEvent.KEYCODE_BACK, vDisplayId)
                             } else {
                                 true
                             }
                             _stats.update {
-                                it.copy(statusMessage = "Cockpit HardKey -> BACK")
+                                it.copy(statusMessage = "Shizuku HardKey -> Назад (VD #$vDisplayId)")
                             }
-                            decorHandled
+                            handled
+                        }
+                        AppMode.COCKPIT -> {
+                            val handledInCockpit = CockpitUiStateController.navigateBackInCockpit()
+                            _stats.update {
+                                it.copy(statusMessage = "Cockpit HardKey -> Назад")
+                            }
+                            handledInCockpit || true
                         }
                     }
                 }
@@ -3698,20 +3692,17 @@ private fun ProjectedCarLifeLauncherContainer(
             onRequestNotificationAccess = {},
             isShizukuMode = stats.appMode == AppMode.SHIZUKU_COCKPIT,
             onHomePressed = {
-                CockpitUiStateController.showGrid()
+                CockpitUiStateController.navigateHomeInCockpit()
                 if (stats.appMode == AppMode.SHIZUKU_COCKPIT) {
                     CarLifeShizukuManager.sendKeyEventAsync(KeyEvent.KEYCODE_HOME, virtualDisplayId)
                 }
                 onBringLauncherToFront()
             },
             onBackPressed = {
-                when (stats.appMode) {
-                    AppMode.SHIZUKU_COCKPIT ->
+                if (!CockpitUiStateController.navigateBackInCockpit()) {
+                    if (stats.appMode == AppMode.SHIZUKU_COCKPIT) {
                         CarLifeShizukuManager.sendKeyEventAsync(KeyEvent.KEYCODE_BACK, virtualDisplayId)
-                    AppMode.MIRRORING ->
-                        CarLifeAccessibilityService.instance?.performBackAction()
-                    AppMode.COCKPIT ->
-                        CockpitUiStateController.showGrid()
+                    }
                 }
             },
             onMapPressed = {

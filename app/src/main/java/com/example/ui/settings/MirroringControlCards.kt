@@ -433,7 +433,7 @@ fun ScreenKeepAliveSettingsCard(
 
             SettingsSwitchRow(
                 title = "Не давать экрану уснуть по USB",
-                subtitle = "Удерживает экран активным (FLAG_KEEP_SCREEN_ON) во время поездки по USB в Навигаторе, 2ГИС и YouTube",
+                subtitle = "Удерживает экран активным (FLAG_KEEP_SCREEN_ON) во время поездки по USB в 2ГИС, YouTube и медиаплеерах",
                 checked = config.keepScreenAwakeOverlay,
                 testTag = "screen_keep_awake_overlay_switch",
                 onCheckedChange = { enabled ->
@@ -699,10 +699,304 @@ private fun CompactPillBadge(
 }
 
 /**
- * VW MIB3 styled quick-tuning block for [AppMode.MIRRORING]:
- * 1) Mirroring-only DPI presets (`Авто` | `384 DPI` | `320 DPI` | `280 DPI`)
- * 2) Workspace fit mode (`Без обрезания (во всю доступную область)` vs `Принудительно 16:9`) + synchronized `Принудительный формат 16:9` switch
- * 3) Landscape orientation toggle (`Альбомная ориентация при зеркалировании`, default ON for `1280×720`)
+ * Unified «Экран и геометрия» card (`1280×720` base without notch cutout, `Принудительный формат 16:9`
+ * default OFF, `Задавать разрешение потока при подключении кабеля` default OFF + stream-only presets,
+ * plus camera cutout toggle in Mirroring mode).
+ */
+@Composable
+fun ScreenAndGeometrySettingsCard(
+    activeAppMode: AppMode,
+    isAutoHuResolution: Boolean,
+    configuredWidth: Int,
+    configuredHeight: Int,
+    applyResolutionOnCableConnect: Boolean,
+    isStreamingActive: Boolean,
+    onSelectAutoResolution: () -> Unit,
+    onSelectResolution: (Int, Int) -> Unit,
+    onToggleApplyResolutionOnCableConnect: (Boolean) -> Unit,
+    onNotifyServiceConfigChanged: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val colorScheme = MaterialTheme.colorScheme
+    val vw = MaterialTheme.vwColors
+    val layoutConfig by CarLifeUiLayoutPreferences.config.collectAsStateWithLifecycle()
+    val keepAliveConfig by ScreenKeepAlivePreferences.config.collectAsStateWithLifecycle()
+
+    val baseW = configuredWidth.coerceAtLeast(CarLifeViewportCalculator.BASE_WIDTH_PX)
+    val baseH = configuredHeight.coerceAtLeast(CarLifeViewportCalculator.BASE_HEIGHT_PX)
+    val (outputW, outputH) = CarLifeViewportCalculator.resolveOutputDimensions(
+        width = baseW,
+        height = baseH,
+        force16by9Format = layoutConfig.force16by9Format
+    )
+    val geometry = CarLifeViewportCalculator.computeWorkspaceGeometry(
+        totalWidthPx = outputW,
+        totalHeightPx = outputH,
+        pinAppsWindowInCarLife = layoutConfig.pinAppsWindowInCarLife,
+        isCarLifeContentActive = true,
+        force16by9Format = layoutConfig.force16by9Format
+    )
+
+    Card(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("screen_and_geometry_card"),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        border = BorderStroke(1.dp, colorScheme.outline)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Геометрия 1 280 × 720 и разрешение потока",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colorScheme.onSurface
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "Базовое полотно без выреза камеры (notch cutout) и без нижней панели кнопок",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                CompactPillBadge(
+                    label = if (layoutConfig.force16by9Format) "16:9 ВКЛ" else "1 280 × 720",
+                    active = layoutConfig.force16by9Format
+                )
+            }
+
+            Surface(
+                color = colorScheme.surfaceVariant,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, colorScheme.outline)
+            ) {
+                val outText = formatDimensionsWithThousands(outputW, outputH)
+                val areaText = formatDimensionsWithThousands(
+                    geometry.aspectFittedContentRect.width,
+                    geometry.aspectFittedContentRect.height
+                )
+                val cutoutStateText = if (keepAliveConfig.fillCameraCutoutOnUsb && activeAppMode == AppMode.MIRRORING) {
+                    "вырез камеры: вкл"
+                } else {
+                    "без выреза камеры"
+                }
+                Text(
+                    text = formatNumberWithMutedZeros(
+                        text = "Полотно: $outText • Область: $areaText • $cutoutStateText",
+                        normalColor = colorScheme.onSurface,
+                        mutedZeroColor = vw.textMuted
+                    ),
+                    style = MaterialTheme.typography.labelSmall.tabular(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                        .testTag("screen_geometry_summary")
+                )
+            }
+
+            // 1. Принудительный формат 16:9 (default OFF)
+            SettingsSwitchRow(
+                title = "Принудительный формат 16:9",
+                subtitle = if (layoutConfig.force16by9Format) {
+                    "Вкл — пересчитывает область в 16:9 внутри свободной зоны без выхода за закреплённые панели и без notch cutout"
+                } else {
+                    "Выкл (по умолчанию) — базовая геометрия 1 280 × 720 без принудительного 16:9 и без выреза камеры"
+                },
+                checked = layoutConfig.force16by9Format,
+                testTag = "experimental_force_16_9_switch",
+                onCheckedChange = { enabled ->
+                    CarLifeUiLayoutPreferences.setForce16by9Format(context, enabled)
+                    onNotifyServiceConfigChanged()
+                }
+            )
+
+            // 2. Задавать разрешение потока при подключении кабеля (default OFF)
+            SettingsSwitchRow(
+                title = "Задавать разрешение потока при подключении кабеля",
+                subtitle = if (applyResolutionOnCableConnect) {
+                    val sessionNote = if (isStreamingActive) " • Изменится со следующей сессии" else ""
+                    "Вкл — задаёт разрешение ТОЛЬКО потока зеркалирования / VirtualDisplay (не меняет wm size смартфона)$sessionNote"
+                } else {
+                    "Выкл (по умолчанию) — не переопределяет разрешение при новом подключении USB-кабеля"
+                },
+                checked = applyResolutionOnCableConnect,
+                testTag = "apply_resolution_on_cable_connect_switch",
+                onCheckedChange = onToggleApplyResolutionOnCableConnect
+            )
+
+            // Stream resolution presets
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val activeCockpitDpi = kotlin.math.max(
+                    160,
+                    ((configuredWidth.coerceAtLeast(800) / 800f) * 160f).roundToInt()
+                )
+                val formattedResolution = formatDimensionsWithThousands(configuredWidth, configuredHeight)
+                Text(
+                    text = formatNumberWithMutedZeros(
+                        text = if (isAutoHuResolution) {
+                            "Целевое разрешение потока: Авто (от ГУ) • $formattedResolution • $activeCockpitDpi dpi"
+                        } else {
+                            "Целевое разрешение потока: $formattedResolution • $activeCockpitDpi dpi"
+                        },
+                        normalColor = colorScheme.onSurfaceVariant,
+                        mutedZeroColor = vw.textMuted
+                    ),
+                    style = MaterialTheme.typography.labelMedium.tabular()
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ResolutionPresetChip(
+                        label = "Авто (от ГУ)",
+                        selected = isAutoHuResolution,
+                        testTag = "res_auto_hu_btn",
+                        onClick = onSelectAutoResolution,
+                        modifier = Modifier.weight(1f)
+                    )
+                    ResolutionPresetChip(
+                        label = "1 280 × 720",
+                        selected = !isAutoHuResolution && configuredWidth == 1280 && configuredHeight == 720,
+                        testTag = "res_720p_btn",
+                        onClick = { onSelectResolution(1280, 720) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    ResolutionPresetChip(
+                        label = "1 030 × 720",
+                        selected = !isAutoHuResolution && configuredWidth == 1030 && configuredHeight == 720,
+                        testTag = "res_1030x720_btn",
+                        onClick = { onSelectResolution(1030, 720) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ResolutionPresetChip(
+                        label = "1 920 × 1 080",
+                        selected = !isAutoHuResolution && configuredWidth == 1920 && configuredHeight == 1080,
+                        testTag = "res_1080p_btn",
+                        onClick = { onSelectResolution(1920, 1080) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    ResolutionPresetChip(
+                        label = "1 920 × 1 140",
+                        selected = !isAutoHuResolution && configuredWidth == 1920 && configuredHeight == 1140,
+                        testTag = "res_1920x1140_btn",
+                        onClick = { onSelectResolution(1920, 1140) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ResolutionPresetChip(
+                        label = "800 × 480",
+                        selected = !isAutoHuResolution && configuredWidth == 800 && configuredHeight == 480,
+                        testTag = "res_480p_btn",
+                        onClick = { onSelectResolution(800, 480) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    ResolutionPresetChip(
+                        label = "1 024 × 600",
+                        selected = !isAutoHuResolution && configuredWidth == 1024 && configuredHeight == 600,
+                        testTag = "res_600p_btn",
+                        onClick = { onSelectResolution(1024, 600) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    ResolutionPresetChip(
+                        label = "1 024 × 800",
+                        selected = !isAutoHuResolution && configuredWidth == 1024 && configuredHeight == 800,
+                        testTag = "res_800p_btn",
+                        onClick = { onSelectResolution(1024, 800) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            if (activeAppMode == AppMode.MIRRORING) {
+                SettingsSwitchRow(
+                    title = "Заполнять область выреза камеры при подключении USB",
+                    subtitle = if (keepAliveConfig.fillCameraCutoutOnUsb) {
+                        "Вкл — расширяет область вывода на вырез камеры при активном USB"
+                    } else {
+                        "Выкл (по умолчанию) — полотно 1 280 × 720 без выреза камеры (notch cutout)"
+                    },
+                    checked = keepAliveConfig.fillCameraCutoutOnUsb,
+                    testTag = "fill_camera_cutout_usb_switch",
+                    onCheckedChange = { enabled ->
+                        ScreenKeepAlivePreferences.updateConfig(context) {
+                            it.copy(fillCameraCutoutOnUsb = enabled)
+                        }
+                        onNotifyServiceConfigChanged()
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ResolutionPresetChip(
+    label: String,
+    selected: Boolean,
+    testTag: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val vw = MaterialTheme.vwColors
+    Surface(
+        modifier = modifier
+            .heightIn(min = 44.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .selectable(selected = selected, onClick = onClick, role = Role.RadioButton)
+            .testTag(testTag),
+        color = if (selected) colorScheme.primary else colorScheme.background,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, if (selected) vw.accentBlue else colorScheme.outline)
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp)
+        ) {
+            Text(
+                text = formatNumberWithMutedZeros(
+                    text = label,
+                    normalColor = if (selected) colorScheme.onPrimary else colorScheme.onSurface,
+                    mutedZeroColor = if (selected) colorScheme.onPrimary.copy(alpha = 0.78f) else vw.textMuted
+                ),
+                style = MaterialTheme.typography.labelSmall.tabular().copy(
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+/**
+ * VW MIB3 quick-tuning block for Mirroring DPI presets (`Авто` | `384` | `320` | `280`),
+ * landscape orientation, and YouTube screen rotation policy (used in Group «Зеркалирование и медиа»).
  */
 @Composable
 fun MirroringQuickTuningCard(
@@ -724,20 +1018,6 @@ fun MirroringQuickTuningCard(
     val effectiveDpi = CarLifeViewportCalculator.computeMirrorDensityDpi(
         preset = layoutConfig.mirrorDpiPreset,
         isMirroringMode = isMirroringMode
-    )
-    val baseW = configuredWidth.coerceAtLeast(CarLifeViewportCalculator.BASE_WIDTH_PX)
-    val baseH = configuredHeight.coerceAtLeast(CarLifeViewportCalculator.BASE_HEIGHT_PX)
-    val (outputW, outputH) = CarLifeViewportCalculator.resolveOutputDimensions(
-        width = baseW,
-        height = baseH,
-        force16by9Format = layoutConfig.force16by9Format
-    )
-    val geometry = CarLifeViewportCalculator.computeWorkspaceGeometry(
-        totalWidthPx = outputW,
-        totalHeightPx = outputH,
-        pinAppsWindowInCarLife = layoutConfig.pinAppsWindowInCarLife,
-        isCarLifeContentActive = true,
-        force16by9Format = layoutConfig.force16by9Format
     )
 
     Card(
@@ -762,448 +1042,209 @@ fun MirroringQuickTuningCard(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Быстрая подстройка экрана (Зеркало)",
+                        text = "Масштаб DPI и ориентация YouTube",
                         style = MaterialTheme.typography.titleMedium,
                         color = colorScheme.onSurface
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "Экспериментальный режим: масштаб DPI, вписывание и ориентация 1 280 × 720",
+                        text = if (isMirroringMode) {
+                            "Пресет плотности для Зеркалирования и политика поворота видеоплеера"
+                        } else {
+                            "Поворот экрана YouTube и возврат стандартной ориентации"
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = colorScheme.onSurfaceVariant
                     )
                 }
                 Spacer(modifier = Modifier.width(8.dp))
                 CompactPillBadge(
-                    label = "${layoutConfig.mirrorDpiPreset.label} • ${layoutConfig.mirrorFitMode.shortTitle}",
-                    active = layoutConfig.mirrorDpiPreset != MirrorDpiPreset.AUTO ||
-                        layoutConfig.force16by9Format ||
-                        keepAliveConfig.autoRotateLeftOnUsb
+                    label = if (isMirroringMode) layoutConfig.mirrorDpiPreset.label else "${configuredWidth}×${configuredHeight}",
+                    active = (isMirroringMode && layoutConfig.mirrorDpiPreset != MirrorDpiPreset.AUTO) ||
+                        keepAliveConfig.allowYouTubeRotation
                 )
             }
 
-            // Formatted geometry & scale telemetry summary
-            Surface(
-                color = colorScheme.surfaceVariant,
-                shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(1.dp, colorScheme.outline)
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(3.dp)
-                ) {
-                    val outResText = formatDimensionsWithThousands(outputW, outputH)
-                    val fitResText = formatDimensionsWithThousands(
-                        geometry.aspectFittedContentRect.width,
-                        geometry.aspectFittedContentRect.height
-                    )
-                    val cutoutStateText = if (keepAliveConfig.fillCameraCutoutOnUsb) "вырез камеры: вкл" else "без выреза камеры"
+            if (isMirroringMode) {
+                // 1. DPI Presets ONLY for Mirroring
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = formatNumberWithMutedZeros(
-                            text = "Вывод: $outResText • Область: $fitResText • ${formatThousands(effectiveDpi)} dpi ($cutoutStateText)",
-                            normalColor = colorScheme.onSurface,
-                            mutedZeroColor = vw.textMuted
-                        ),
+                        text = "Пресет плотности (DPI) только для Зеркалирования",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Применяется ТОЛЬКО во время активного режима «Зеркало» (${formatThousands(effectiveDpi)} dpi); при выходе возвращается стандарт",
                         style = MaterialTheme.typography.labelSmall.tabular(),
-                        modifier = Modifier.testTag("mirroring_quick_tuning_summary")
+                        color = colorScheme.onSurfaceVariant
                     )
-                    Text(
-                        text = formatNumberWithMutedZeros(
-                            text = "Экран 1 280 × 720 • Ориентация: ${if (keepAliveConfig.autoRotateLeftOnUsb) "Альбомная" else "Системная"} • Поворот YouTube: ${if (keepAliveConfig.allowYouTubeRotation) "Разрешён" else "Выкл"}",
-                            normalColor = colorScheme.onSurfaceVariant,
-                            mutedZeroColor = vw.textMuted
-                        ),
-                        style = MaterialTheme.typography.labelSmall.tabular()
-                    )
-                }
-            }
-
-            // 1. DPI Presets ONLY for Mirroring
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = "Пресет плотности (DPI) только для Зеркалирования",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = colorScheme.onSurface
-                )
-                Text(
-                    text = "Применяется исключительно в активном режиме «Зеркало»; при выходе или выборе «Авто» возвращается стандартный DPI",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colorScheme.onSurfaceVariant
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(colorScheme.background)
-                        .border(1.dp, colorScheme.outline, RoundedCornerShape(12.dp))
-                        .padding(3.dp)
-                        .testTag("mirror_dpi_preset_selector"),
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)
-                ) {
-                    MirrorDpiPreset.entries.forEach { preset ->
-                        val selected = layoutConfig.mirrorDpiPreset == preset
-                        val tag = when (preset) {
-                            MirrorDpiPreset.AUTO -> "mirror_dpi_preset_auto_btn"
-                            MirrorDpiPreset.DPI_384 -> "mirror_dpi_preset_384_btn"
-                            MirrorDpiPreset.DPI_320 -> "mirror_dpi_preset_320_btn"
-                            MirrorDpiPreset.DPI_280 -> "mirror_dpi_preset_280_btn"
-                        }
-                        val bgColor by animateColorAsState(
-                            targetValue = if (selected) colorScheme.primary else Color.Transparent,
-                            animationSpec = tween(durationMillis = 180),
-                            label = "mirror_dpi_bg"
-                        )
-                        val txtColor by animateColorAsState(
-                            targetValue = if (selected) colorScheme.onPrimary else colorScheme.onSurfaceVariant,
-                            animationSpec = tween(durationMillis = 180),
-                            label = "mirror_dpi_txt"
-                        )
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 50.dp)
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(bgColor)
-                                .selectable(
-                                    selected = selected,
-                                    onClick = {
-                                        CarLifeUiLayoutPreferences.setMirrorDpiPreset(context, preset)
-                                        onNotifyServiceConfigChanged()
-                                    },
-                                    role = Role.RadioButton
-                                )
-                                .padding(horizontal = 4.dp, vertical = 6.dp)
-                                .testTag(tag),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
-                        ) {
-                            Text(
-                                text = preset.label,
-                                style = MaterialTheme.typography.labelMedium.tabular().copy(
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-                                ),
-                                color = txtColor,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = preset.shortDescription,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (selected) colorScheme.onPrimary.copy(alpha = 0.85f) else vw.textMuted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-
-                if (!AppEditionConfig.isMirrorOnly) {
-                    val shizukuReady = shizukuStatus.isBinderAlive && shizukuStatus.hasPermission
-                    Surface(
-                        color = colorScheme.background,
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, colorScheme.outline),
-                        modifier = Modifier.testTag("mirror_shizuku_status_card")
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(colorScheme.background)
+                            .border(1.dp, colorScheme.outline, RoundedCornerShape(12.dp))
+                            .padding(3.dp)
+                            .testTag("mirror_dpi_preset_selector"),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                        MirrorDpiPreset.entries.forEach { preset ->
+                            val selected = layoutConfig.mirrorDpiPreset == preset
+                            val tag = when (preset) {
+                                MirrorDpiPreset.AUTO -> "mirror_dpi_preset_auto_btn"
+                                MirrorDpiPreset.DPI_384 -> "mirror_dpi_preset_384_btn"
+                                MirrorDpiPreset.DPI_320 -> "mirror_dpi_preset_320_btn"
+                                MirrorDpiPreset.DPI_280 -> "mirror_dpi_preset_280_btn"
+                            }
+                            val bgColor by animateColorAsState(
+                                targetValue = if (selected) colorScheme.primary else Color.Transparent,
+                                animationSpec = tween(durationMillis = 180),
+                                label = "mirror_dpi_bg"
+                            )
+                            val txtColor by animateColorAsState(
+                                targetValue = if (selected) colorScheme.onPrimary else colorScheme.onSurfaceVariant,
+                                animationSpec = tween(durationMillis = 180),
+                                label = "mirror_dpi_txt"
+                            )
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 50.dp)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(bgColor)
+                                    .selectable(
+                                        selected = selected,
+                                        onClick = {
+                                            CarLifeUiLayoutPreferences.setMirrorDpiPreset(context, preset)
+                                            onNotifyServiceConfigChanged()
+                                        },
+                                        role = Role.RadioButton
+                                    )
+                                    .padding(horizontal = 4.dp, vertical = 6.dp)
+                                    .testTag(tag),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
                             ) {
                                 Text(
-                                    text = "Shizuku (для 384 / 320 / 280 DPI)",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = colorScheme.onSurface,
-                                    modifier = Modifier.weight(1f)
+                                    text = preset.label,
+                                    style = MaterialTheme.typography.labelMedium.tabular().copy(
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                                    ),
+                                    color = txtColor,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                CompactPillBadge(
-                                    label = shizukuStatus.statusLabel,
-                                    active = shizukuReady
+                                Text(
+                                    text = preset.shortDescription,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (selected) colorScheme.onPrimary.copy(alpha = 0.85f) else vw.textMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            Text(
-                                text = shizukuStatus.detailMessage,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (shizukuReady) vw.onSuccessContainer else colorScheme.onSurfaceVariant,
-                                modifier = Modifier.testTag("mirror_shizuku_status_detail")
-                            )
-                            if (!shizukuReady || !shizukuStatus.isUserServiceBound) {
-                                FilledTonalButton(
-                                    onClick = {
-                                        val snap = CarLifeShizukuManager.refreshStatus(context)
-                                        when {
-                                            snap.isBinderAlive && !snap.hasPermission ->
-                                                CarLifeShizukuManager.requestPermission(context)
-                                            snap.isBinderAlive && snap.hasPermission ->
-                                                CarLifeShizukuManager.bindUserServiceIfReady(context)
-                                            else -> onOpenConnectionTab()
-                                        }
-                                    },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 48.dp)
-                                        .testTag("mirror_shizuku_action_btn"),
-                                    shape = RoundedCornerShape(8.dp),
-                                    colors = ButtonDefaults.filledTonalButtonColors(
-                                        containerColor = if (shizukuReady) vw.successContainer else colorScheme.primaryContainer,
-                                        contentColor = if (shizukuReady) vw.onSuccessContainer else colorScheme.onPrimaryContainer
-                                    )
+                        }
+                    }
+
+                    if (!AppEditionConfig.isMirrorOnly) {
+                        val shizukuReady = shizukuStatus.isBinderAlive && shizukuStatus.hasPermission
+                        Surface(
+                            color = colorScheme.background,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, colorScheme.outline),
+                            modifier = Modifier.testTag("mirror_shizuku_status_card")
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        text = when {
-                                            shizukuReady -> "Подключить Shizuku UserService"
-                                            shizukuStatus.isBinderAlive -> "Запросить права Shizuku"
-                                            else -> "Запустить Shizuku в «Подключении»"
-                                        },
-                                        fontWeight = FontWeight.SemiBold
+                                        text = "Shizuku (для 384 / 320 / 280 DPI)",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = colorScheme.onSurface,
+                                        modifier = Modifier.weight(1f)
                                     )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    CompactPillBadge(
+                                        label = shizukuStatus.statusLabel,
+                                        active = shizukuReady
+                                    )
+                                }
+                                Text(
+                                    text = shizukuStatus.detailMessage,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (shizukuReady) vw.onSuccessContainer else colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.testTag("mirror_shizuku_status_detail")
+                                )
+                                if (!shizukuReady || !shizukuStatus.isUserServiceBound) {
+                                    FilledTonalButton(
+                                        onClick = {
+                                            val snap = CarLifeShizukuManager.refreshStatus(context)
+                                            when {
+                                                snap.isBinderAlive && !snap.hasPermission ->
+                                                    CarLifeShizukuManager.requestPermission(context)
+                                                snap.isBinderAlive && snap.hasPermission ->
+                                                    CarLifeShizukuManager.bindUserServiceIfReady(context)
+                                                else -> onOpenConnectionTab()
+                                            }
+                                        },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                            .testTag("mirror_shizuku_action_btn"),
+                                        shape = RoundedCornerShape(8.dp),
+                                        colors = ButtonDefaults.filledTonalButtonColors(
+                                            containerColor = if (shizukuReady) vw.successContainer else colorScheme.primaryContainer,
+                                            contentColor = if (shizukuReady) vw.onSuccessContainer else colorScheme.onPrimaryContainer
+                                        )
+                                    ) {
+                                        Text(
+                                            text = when {
+                                                shizukuReady -> "Подключить Shizuku UserService"
+                                                shizukuStatus.isBinderAlive -> "Запросить права Shizuku"
+                                                else -> "Запустить Shizuku в «Подключении»"
+                                            },
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
 
-            // 2. Single unified Fit mode & 16:9 selector
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = "Режим вписывания в рабочую область",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = colorScheme.onSurface
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(colorScheme.background)
-                        .border(1.dp, colorScheme.outline, RoundedCornerShape(12.dp))
-                        .padding(3.dp)
-                        .testTag("mirror_fit_mode_selector"),
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)
-                ) {
-                    MirrorFitMode.entries.forEach { fitMode ->
-                        val selected = layoutConfig.mirrorFitMode == fitMode
-                        val tag = when (fitMode) {
-                            MirrorFitMode.FIT_NO_CROP -> "mirror_fit_no_crop_btn"
-                            MirrorFitMode.FORCE_16_BY_9 -> "mirror_fit_16_9_btn"
+                // 2. Landscape Orientation during Mirroring (default ON for 1280x720)
+                SettingsSwitchRow(
+                    title = "Альбомная ориентация при зеркалировании",
+                    subtitle = if (keepAliveConfig.autoRotateLeftOnUsb) {
+                        "Вкл (по умолчанию для 1 280 × 720) — переворачивает экран влево (альбомно) по USB и возвращает обычное положение при отключении"
+                    } else {
+                        "Выкл — сохраняет текущую системную ориентацию смартфона"
+                    },
+                    checked = keepAliveConfig.autoRotateLeftOnUsb,
+                    testTag = "mirror_landscape_orientation_switch",
+                    onCheckedChange = { enabled ->
+                        ScreenKeepAlivePreferences.updateConfig(context) {
+                            it.copy(autoRotateLeftOnUsb = enabled)
                         }
-                        val bgColor by animateColorAsState(
-                            targetValue = if (selected) colorScheme.primary else Color.Transparent,
-                            animationSpec = tween(durationMillis = 180),
-                            label = "mirror_fit_bg"
-                        )
-                        val txtColor by animateColorAsState(
-                            targetValue = if (selected) colorScheme.onPrimary else colorScheme.onSurfaceVariant,
-                            animationSpec = tween(durationMillis = 180),
-                            label = "mirror_fit_txt"
-                        )
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(bgColor)
-                                .selectable(
-                                    selected = selected,
-                                    onClick = {
-                                        CarLifeUiLayoutPreferences.setMirrorFitMode(context, fitMode)
-                                        if (fitMode == MirrorFitMode.FIT_NO_CROP) {
-                                            ScreenKeepAlivePreferences.updateConfig(context) {
-                                                it.copy(videoScaleMode = MirrorVideoScaleMode.FIT_NATIVE)
-                                            }
-                                        }
-                                        onNotifyServiceConfigChanged()
-                                    },
-                                    role = Role.RadioButton
-                                )
-                                .padding(horizontal = 8.dp, vertical = 6.dp)
-                                .testTag(tag),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = fitMode.title,
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-                                ),
-                                color = txtColor,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
+                        onNotifyServiceConfigChanged()
                     }
-                }
-                Text(
-                    text = layoutConfig.mirrorFitMode.description,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colorScheme.onSurfaceVariant,
-                    modifier = Modifier.testTag("mirror_fit_mode_description")
                 )
             }
 
-            // 3. Landscape Orientation during Mirroring (default ON for 1280x720)
-            SettingsSwitchRow(
-                title = "Альбомная ориентация при зеркалировании",
-                subtitle = if (keepAliveConfig.autoRotateLeftOnUsb) {
-                    "Вкл (по умолчанию для 1 280 × 720) — переворачивает экран влево (альбомно) по USB и возвращает обычное положение при отключении"
-                } else {
-                    "Выкл — сохраняет текущую системную ориентацию смартфона"
-                },
-                checked = keepAliveConfig.autoRotateLeftOnUsb,
-                testTag = "mirror_landscape_orientation_switch",
-                onCheckedChange = { enabled ->
-                    ScreenKeepAlivePreferences.updateConfig(context) {
-                        it.copy(autoRotateLeftOnUsb = enabled)
-                    }
-                    onNotifyServiceConfigChanged()
-                }
-            )
-
-            // 4. YouTube screen rotation setting (default ON)
+            // 3. YouTube screen rotation setting (single unified toggle across modes, default ON)
             SettingsSwitchRow(
                 title = "Разрешать поворот экрана для YouTube",
                 subtitle = if (keepAliveConfig.allowYouTubeRotation) {
-                    "Вкл (по умолчанию) — при запуске YouTube разрешает альбомную ориентацию (sensorLandscape) и корректно вписывает плеер"
+                    "Вкл (по умолчанию) — при открытии YouTube разрешает альбомную ориентацию (sensorLandscape) и восстанавливает её при выходе"
                 } else {
                     "Выкл — не меняет политику ориентации при переключении на YouTube"
-                },
-                checked = keepAliveConfig.allowYouTubeRotation,
-                testTag = "allow_youtube_rotation_switch",
-                onCheckedChange = { enabled ->
-                    ScreenKeepAlivePreferences.updateConfig(context) {
-                        it.copy(allowYouTubeRotation = enabled)
-                    }
-                    onNotifyServiceConfigChanged()
-                }
-            )
-        }
-    }
-}
-
-/**
- * Compact Experimental Mode card displayed in Cockpit / Shizuku modes for forcing 16:9 layout
- * on `1280×720` without camera notch cutout and without crossing pinned panels or the fixed control bar.
- */
-@Composable
-fun ExperimentalModeSettingsCard(
-    configuredWidth: Int,
-    configuredHeight: Int,
-    onNotifyServiceConfigChanged: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val context = LocalContext.current
-    val colorScheme = MaterialTheme.colorScheme
-    val vw = MaterialTheme.vwColors
-    val layoutConfig by CarLifeUiLayoutPreferences.config.collectAsStateWithLifecycle()
-    val keepAliveConfig by ScreenKeepAlivePreferences.config.collectAsStateWithLifecycle()
-
-    val baseW = configuredWidth.coerceAtLeast(CarLifeViewportCalculator.BASE_WIDTH_PX)
-    val baseH = configuredHeight.coerceAtLeast(CarLifeViewportCalculator.BASE_HEIGHT_PX)
-    val (outputW, outputH) = CarLifeViewportCalculator.resolveOutputDimensions(
-        width = baseW,
-        height = baseH,
-        force16by9Format = layoutConfig.force16by9Format
-    )
-    val geometry = CarLifeViewportCalculator.computeWorkspaceGeometry(
-        totalWidthPx = outputW,
-        totalHeightPx = outputH,
-        pinAppsWindowInCarLife = layoutConfig.pinAppsWindowInCarLife,
-        isCarLifeContentActive = true,
-        force16by9Format = layoutConfig.force16by9Format
-    )
-
-    Card(
-        modifier = modifier
-            .fillMaxWidth()
-            .testTag("experimental_mode_card"),
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-        border = BorderStroke(1.dp, colorScheme.outline)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Экспериментальный режим",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = colorScheme.onSurface
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = "Формат 16:9 для 1 280 × 720 без выреза камеры и без выхода за панели",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colorScheme.onSurfaceVariant
-                    )
-                }
-                Spacer(modifier = Modifier.width(8.dp))
-                CompactPillBadge(
-                    label = if (layoutConfig.force16by9Format) "16:9 ВКЛ" else "БАЗА",
-                    active = layoutConfig.force16by9Format
-                )
-            }
-
-            Surface(
-                color = colorScheme.surfaceVariant,
-                shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(1.dp, colorScheme.outline)
-            ) {
-                val outText = formatDimensionsWithThousands(outputW, outputH)
-                val areaText = formatDimensionsWithThousands(
-                    geometry.aspectFittedContentRect.width,
-                    geometry.aspectFittedContentRect.height
-                )
-                Text(
-                    text = formatNumberWithMutedZeros(
-                        text = "Полотно: $outText • Контейнер: $areaText • без выреза камеры",
-                        normalColor = colorScheme.onSurface,
-                        mutedZeroColor = vw.textMuted
-                    ),
-                    style = MaterialTheme.typography.labelSmall.tabular(),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp)
-                )
-            }
-
-            SettingsSwitchRow(
-                title = "Принудительный формат 16:9",
-                subtitle = if (layoutConfig.force16by9Format) {
-                    "Вкл — пересчитывает область в 16:9 внутри свободной зоны без выреза камеры"
-                } else {
-                    "Выкл (по умолчанию) — базовая геометрия 1 280 × 720 без принудительного 16:9 и без notch cutout"
-                },
-                checked = layoutConfig.force16by9Format,
-                testTag = "experimental_force_16_9_switch",
-                onCheckedChange = { enabled ->
-                    CarLifeUiLayoutPreferences.setForce16by9Format(context, enabled)
-                    onNotifyServiceConfigChanged()
-                }
-            )
-
-            SettingsSwitchRow(
-                title = "Разрешать поворот экрана для YouTube",
-                subtitle = if (keepAliveConfig.allowYouTubeRotation) {
-                    "Вкл (по умолчанию) — при запуске YouTube разрешает альбомную ориентацию (sensorLandscape)"
-                } else {
-                    "Выкл — сохраняет стандартную ориентацию без автоповорота YouTube"
                 },
                 checked = keepAliveConfig.allowYouTubeRotation,
                 testTag = "allow_youtube_rotation_switch",

@@ -66,7 +66,7 @@ private class OverlayLifecycleOwner :
 /**
  * Persistent `250 × 720` VW MIB3 Left Sidebar rendered as a non-focusable `WindowManager` overlay
  * directly inside the `virtualDisplay.display` context during `SHIZUKU_COCKPIT` mode while a
- * third-party navigation app (Яндекс Навигатор / 2ГИС) is running in the right area.
+ * third-party navigation app (2ГИС or media split-screen) is running in the right area.
  *
  * Uses `FLAG_NOT_FOCUSABLE | FLAG_LAYOUT_IN_SCREEN` so it never steals focus or keyboard input
  * from the active Navigator while keeping «Домой», «Назад», «Карта», theme toggle, and music

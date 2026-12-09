@@ -134,9 +134,9 @@ object SetupGuideCatalog {
             title = "Выбор режима работы",
             summary = "Выберите удобный сценарий работы под вашу поездку: встроенный Кокпит с картой, прямое Зеркалирование смартфона или Второй экран через Shizuku.",
             highlights = listOf(
-                "Кокпит: левая панель VW (250 px) + сетка приложений и встроенная Яндекс Карта.",
+                "Кокпит: левая панель VW (250 px) + сетка приложений, пары split-screen и встроенный 2ГИС.",
                 "Зеркалирование: полный экран смартфона на ГУ с поддержкой 1% OLED и удержания экрана.",
-                "Кокпит + Shizuku: Навигатор или 2ГИС на втором виртуальном экране с панелью VW."
+                "Кокпит + Shizuku: 2ГИС и раздельный экран приложений на втором виртуальном дисплее с панелью VW."
             ),
             drawableName = "guide_step_4"
         ),
@@ -144,9 +144,9 @@ object SetupGuideCatalog {
             stepNumber = 5,
             badge = "ШАГ 5 • SAMSUNG ONE UI",
             title = "Убрать чёрную полосу у камеры",
-            summary = "Чтобы Навигатор и 2ГИС не оставляли чёрную полосу возле фронтальной камеры при зеркалировании, включите показ выреза камеры в настройках дисплея Samsung One UI.",
+            summary = "Чтобы 2ГИС и медиаплееры не оставляли чёрную полосу возле фронтальной камеры при зеркалировании, включите показ выреза камеры в настройках дисплея Samsung One UI.",
             highlights = listOf(
-                "Настройки → Дисплей → Вырез камеры → выберите «Показывать вырез камеры» для Навигатора, 2ГИС и JETTA Connect.",
+                "Настройки → Дисплей → Вырез камеры → выберите «Показывать вырез камеры» для 2ГИС, YouTube и JETTA Connect.",
                 "В Настройках приложения также включите «Заполнять область выреза камеры при подключении USB»."
             ),
             drawableName = "guide_step_5"
@@ -1434,12 +1434,12 @@ private fun Step5CameraCutoutMockup(modifier: Modifier = Modifier) {
             // Highlighted app rows
             Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 CutoutMockRow(
-                    appName = "Яндекс Навигатор",
+                    appName = "2ГИС",
                     optionLabel = "Показывать вырез камеры",
                     accent = vw.accentBlue
                 )
                 CutoutMockRow(
-                    appName = "2ГИС",
+                    appName = "YouTube",
                     optionLabel = "Показывать вырез камеры",
                     accent = vw.accentBlue
                 )
@@ -1591,7 +1591,7 @@ private fun Step6ShizukuWirelessMockup(modifier: Modifier = Modifier) {
                             color = vw.onSuccessContainer
                         )
                         Text(
-                            text = "Доступны Навигатор/2ГИС на 2-м экране и 16:9",
+                            text = "Доступны 2ГИС на 2-м экране, split-screen и 16:9",
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                             color = vw.onSuccessContainer
                         )

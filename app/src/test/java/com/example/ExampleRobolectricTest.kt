@@ -52,7 +52,7 @@ import com.example.feature.cockpit.AppLaunchMode
 import com.example.feature.cockpit.CarLifeLauncherRepository
 import com.example.feature.cockpit.CockpitRightPane
 import com.example.feature.cockpit.CockpitUiStateController
-import com.example.feature.cockpit.EmbeddedYandexMapsController
+import com.example.feature.cockpit.Embedded2GisMapsController
 import com.example.feature.cockpit.InstalledAppInfo
 import com.example.feature.cockpit.MediaPlayerController
 import com.example.feature.cockpit.MediaState
@@ -515,6 +515,7 @@ class ExampleRobolectricTest {
         onEncodedVideoNal = { _, _, _ -> }
       )
       manager.appMode = AppMode.SHIZUKU_COCKPIT
+      manager.isShizukuLauncherGridVisible = false
 
       var touchStatusAfterInject = ""
       var hardKeyStatusAfterInject = ""
@@ -1264,7 +1265,7 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun `CockpitUiStateController toggles embedded Yandex Maps and validates trusted origins`() {
+  fun `CockpitUiStateController toggles embedded 2GIS Maps and validates trusted origins`() {
     try {
       CockpitUiStateController.showGrid()
       assertEquals(CockpitRightPane.APP_GRID, CockpitUiStateController.activeRightPane.value)
@@ -1278,11 +1279,11 @@ class ExampleRobolectricTest {
       CockpitUiStateController.showMap()
       assertEquals(CockpitRightPane.EMBEDDED_MAP, CockpitUiStateController.activeRightPane.value)
 
-      assertTrue(EmbeddedYandexMapsController.isTrustedYandexOrigin("https://yandex.ru/maps/?l=trf"))
-      assertTrue(EmbeddedYandexMapsController.isTrustedYandexOrigin("https://maps.yandex.ru/"))
-      assertFalse(EmbeddedYandexMapsController.isTrustedYandexOrigin("https://evil.example.com/"))
-      assertFalse(EmbeddedYandexMapsController.isTrustedYandexOrigin(null))
-      assertTrue(EmbeddedYandexMapsController.HIDE_SMART_BANNER_JS.contains("MutationObserver"))
+      assertTrue(Embedded2GisMapsController.isTrusted2GisOrigin("https://2gis.ru/"))
+      assertTrue(Embedded2GisMapsController.isTrusted2GisOrigin("https://m.2gis.com/"))
+      assertFalse(Embedded2GisMapsController.isTrusted2GisOrigin("https://evil.example.com/"))
+      assertFalse(Embedded2GisMapsController.isTrusted2GisOrigin(null))
+      assertTrue(Embedded2GisMapsController.HIDE_SMART_BANNER_JS.contains("MutationObserver"))
     } finally {
       CockpitUiStateController.showGrid()
     }
@@ -2529,33 +2530,34 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun `EmbeddedYandexMapsController normalizes WebView User-Agent, detects SmartCaptcha, and builds widget URL`() {
+  fun `Embedded2GisMapsController normalizes WebView User-Agent, detects captcha blocks, and builds city URL`() {
     val rawUa = "Mozilla/5.0 (Linux; Android 16; SM-S948B Build/BP2A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/134.0.0.0 Mobile Safari/537.36"
-    val normalized = com.example.feature.cockpit.EmbeddedYandexMapsController.normalizeUserAgent(rawUa)
+    val normalized = Embedded2GisMapsController.normalizeUserAgent(rawUa)
     assertFalse(normalized.contains("; wv)"))
     assertTrue(normalized.contains("Chrome/134.0.0.0"))
 
     assertTrue(
-      com.example.feature.cockpit.EmbeddedYandexMapsController.isSmartCaptchaOrErrorPage(
-        "https://yandex.ru/showcaptcha?retpath=...",
+      Embedded2GisMapsController.isBlockedOrErrorPage(
+        "https://2gis.ru/captcha?retpath=...",
         "Ой!"
       )
     )
     assertTrue(
-      com.example.feature.cockpit.EmbeddedYandexMapsController.isSmartCaptchaOrErrorPage(
-        "https://yandex.ru/maps/",
+      Embedded2GisMapsController.isBlockedOrErrorPage(
+        "https://2gis.ru/",
         "Вы не робот?"
       )
     )
     assertFalse(
-      com.example.feature.cockpit.EmbeddedYandexMapsController.isSmartCaptchaOrErrorPage(
-        "https://yandex.ru/maps/?l=trf",
-        "Яндекс Карты — транспорт, навигация"
+      Embedded2GisMapsController.isBlockedOrErrorPage(
+        "https://2gis.ru/",
+        "2ГИС — карты, навигатор и справочник"
       )
     )
-    val widgetUrl = com.example.feature.cockpit.EmbeddedYandexMapsController.buildWidgetUrl()
-    assertTrue(widgetUrl.startsWith("https://yandex.ru/map-widget/v1/"))
-    assertTrue(widgetUrl.contains("trf"))
+    val cityUrl = Embedded2GisMapsController.buildCityUrl()
+    assertTrue(cityUrl.startsWith("https://2gis.ru/geo/"))
+    assertEquals("https://2gis.ru/", Embedded2GisMapsController.DGIS_MAIN_URL)
+    assertEquals("https://2gis.com/", Embedded2GisMapsController.DGIS_ALT_URL)
   }
 
   @Test
@@ -2662,7 +2664,7 @@ class ExampleRobolectricTest {
       assertTrue(CarLifeAccessibilityService.isYouTubePackage("com.google.android.youtube"))
       assertTrue(CarLifeAccessibilityService.isYouTubePackage("com.google.android.apps.youtube.kids"))
       assertFalse(CarLifeAccessibilityService.isYouTubePackage("com.google.android.apps.youtube.music"))
-      assertFalse(CarLifeAccessibilityService.isYouTubePackage("ru.yandex.yandexmaps"))
+      assertFalse(CarLifeAccessibilityService.isYouTubePackage("ru.dublgis.dgismobile"))
 
       // Overlay policy switches to SENSOR_LANDSCAPE when YouTube is active & toggle ON
       val ytOnPolicy = com.example.core.projection.ScreenKeepAliveManager.computeOverlayPolicy(
@@ -2733,6 +2735,169 @@ class ExampleRobolectricTest {
     } finally {
       com.example.feature.cockpit.MediaPlayerController.resetForTesting()
       com.example.core.projection.ScreenKeepAlivePreferences.clear(context)
+    }
+  }
+
+  @Test
+  fun `SplitScreenPairPreferences persists presets, saves, renames, deletes, and updates ratios`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    com.example.core.projection.SplitScreenPairPreferences.clear(context)
+    try {
+      val initial = com.example.core.projection.SplitScreenPairPreferences.init(context)
+      assertEquals(2, initial.size)
+      assertEquals("2ГИС + Медиа", initial[0].name)
+      assertEquals("2ГИС + YouTube", initial[1].name)
+
+      val created = com.example.core.projection.SplitScreenPairPreferences.saveNewPair(
+        context = context,
+        name = "Навигация + Музыка",
+        primaryPackage = com.example.core.projection.SplitScreenPairPreferences.PKG_2GIS,
+        primaryLabel = "2ГИС",
+        secondaryPackage = "ru.yandex.music",
+        secondaryLabel = "Музыка",
+        primaryFraction = 0.60f
+      )
+      assertEquals("Навигация + Музыка", created.name)
+      assertEquals(0.60f, created.primaryFraction, 0.01f)
+
+      val renamed = com.example.core.projection.SplitScreenPairPreferences.renamePair(context, created.id, "Трасса + Аудио")
+      assertEquals("Трасса + Аудио", renamed.first { it.id == created.id }.name)
+
+      com.example.core.projection.SplitScreenPairPreferences.updatePairFraction(context, created.id, 0.50f)
+      val reloaded = com.example.core.projection.SplitScreenPairPreferences.init(context)
+      val persisted = reloaded.firstOrNull { it.id == created.id }
+      assertNotNull(persisted)
+      assertEquals("Трасса + Аудио", persisted!!.name)
+      assertEquals(0.50f, persisted.primaryFraction, 0.01f)
+
+      val afterDelete = com.example.core.projection.SplitScreenPairPreferences.deletePair(context, created.id)
+      assertFalse(afterDelete.any { it.id == created.id })
+    } finally {
+      com.example.core.projection.SplitScreenPairPreferences.clear(context)
+    }
+  }
+
+  @Test
+  fun `computeSplitScreenBounds partitions 1280x720 workspace cleanly without overlap or clipping`() {
+    val pinnedGeo = com.example.core.projection.CarLifeViewportCalculator.computeWorkspaceGeometry(
+      totalWidthPx = 1280,
+      totalHeightPx = 720,
+      pinAppsWindowInCarLife = true,
+      isCarLifeContentActive = true,
+      force16by9Format = false
+    )
+    val pinnedSplit = com.example.core.projection.CarLifeViewportCalculator.computeSplitScreenBounds(
+      containerRect = pinnedGeo.aspectFittedContentRect,
+      primaryFraction = 0.50f,
+      gapPx = 8
+    )
+    assertEquals(250, pinnedSplit.primaryPaneRect.left)
+    assertEquals(720, pinnedSplit.primaryPaneRect.bottom)
+    assertEquals(1280, pinnedSplit.secondaryPaneRect.right)
+    assertEquals(720, pinnedSplit.secondaryPaneRect.bottom)
+    assertTrue(pinnedSplit.primaryPaneRect.right + pinnedSplit.gapPx == pinnedSplit.secondaryPaneRect.left)
+    assertTrue(pinnedSplit.primaryPaneRect.right < pinnedSplit.secondaryPaneRect.left)
+
+    val fullGeo = com.example.core.projection.CarLifeViewportCalculator.computeWorkspaceGeometry(
+      totalWidthPx = 1280,
+      totalHeightPx = 720,
+      pinAppsWindowInCarLife = false,
+      isCarLifeContentActive = true,
+      force16by9Format = false
+    )
+    val fullSplit = com.example.core.projection.CarLifeViewportCalculator.computeSplitScreenBounds(
+      containerRect = fullGeo.aspectFittedContentRect,
+      primaryFraction = 0.60f,
+      gapPx = 8
+    )
+    assertEquals(0, fullSplit.primaryPaneRect.left)
+    assertEquals(1280, fullSplit.secondaryPaneRect.right)
+    assertEquals(720, fullSplit.secondaryPaneRect.bottom)
+    assertTrue(fullSplit.primaryPaneRect.width > fullSplit.secondaryPaneRect.width)
+    assertTrue(fullSplit.primaryPaneRect.right < fullSplit.secondaryPaneRect.left)
+  }
+
+  @Test
+  fun `CockpitUiStateController separates Back step-back navigation from Home without exiting app`() {
+    var modalClosed = false
+    var webBackConsumed = true
+    try {
+      CockpitUiStateController.showGrid()
+      assertFalse(CockpitUiStateController.canNavigateBackInCockpit())
+      assertFalse(CockpitUiStateController.navigateBackInCockpit())
+
+      val pair = com.example.core.projection.SplitScreenPairPreferences.pairs.value.first()
+      CockpitUiStateController.openSplitScreen(pair)
+      assertEquals(CockpitRightPane.SPLIT_SCREEN, CockpitUiStateController.activeRightPane.value)
+
+      CockpitUiStateController.showMap()
+      assertEquals(CockpitRightPane.EMBEDDED_MAP, CockpitUiStateController.activeRightPane.value)
+
+      CockpitUiStateController.registerMapBackHandler {
+        if (webBackConsumed) {
+          webBackConsumed = false
+          true
+        } else {
+          false
+        }
+      }
+      CockpitUiStateController.setHasOpenModal(true)
+      CockpitUiStateController.registerModalBackHandler {
+        modalClosed = true
+        true
+      }
+
+      // 1. Back dismisses modal first
+      assertTrue(CockpitUiStateController.navigateBackInCockpit())
+      assertTrue(modalClosed)
+      CockpitUiStateController.registerModalBackHandler(null)
+
+      // 2. Back steps inside embedded 2GIS WebView history
+      assertTrue(CockpitUiStateController.navigateBackInCockpit())
+      assertEquals(CockpitRightPane.EMBEDDED_MAP, CockpitUiStateController.activeRightPane.value)
+
+      // 3. Back exits map back to previous pane (SPLIT_SCREEN)
+      assertTrue(CockpitUiStateController.navigateBackInCockpit())
+      assertEquals(CockpitRightPane.SPLIT_SCREEN, CockpitUiStateController.activeRightPane.value)
+
+      // 4. Home jumps immediately to APP_GRID even from nested map
+      CockpitUiStateController.showMap()
+      CockpitUiStateController.navigateHomeInCockpit()
+      assertEquals(CockpitRightPane.APP_GRID, CockpitUiStateController.activeRightPane.value)
+      assertFalse(CockpitUiStateController.canNavigateBackInCockpit())
+    } finally {
+      CockpitUiStateController.registerModalBackHandler(null)
+      CockpitUiStateController.registerMapBackHandler(null)
+      CockpitUiStateController.setHasOpenModal(false)
+      CockpitUiStateController.showGrid()
+    }
+  }
+
+  @Test
+  fun `VideoResolutionPreferences applyResolutionOnCableConnect defaults OFF and persists stream presets`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    com.example.core.usb.VideoResolutionPreferences.clear(context)
+    try {
+      assertFalse(com.example.core.usb.VideoResolutionPreferences.isApplyResolutionOnCableConnect(context))
+      assertFalse(BridgeTelemetryBus.runtimeState.value.applyResolutionOnCableConnect)
+
+      BridgeTelemetryBus.setApplyResolutionOnCableConnect(true, context)
+      assertTrue(com.example.core.usb.VideoResolutionPreferences.isApplyResolutionOnCableConnect(context))
+      assertTrue(BridgeTelemetryBus.runtimeState.value.applyResolutionOnCableConnect)
+
+      BridgeTelemetryBus.setVideoResolutionPreference(isAuto = false, width = 1030, height = 720, context = context)
+      BridgeTelemetryBus.restoreSavedAppMode(context)
+      assertEquals(1030, BridgeTelemetryBus.runtimeState.value.configuredWidth)
+      assertEquals(720, BridgeTelemetryBus.runtimeState.value.configuredHeight)
+
+      BridgeTelemetryBus.setVideoResolutionPreference(isAuto = false, width = 1920, height = 1140, context = context)
+      BridgeTelemetryBus.restoreSavedAppMode(context)
+      assertEquals(1920, BridgeTelemetryBus.runtimeState.value.configuredWidth)
+      assertEquals(1140, BridgeTelemetryBus.runtimeState.value.configuredHeight)
+    } finally {
+      com.example.core.usb.VideoResolutionPreferences.clear(context)
+      BridgeTelemetryBus.setApplyResolutionOnCableConnect(false, context)
+      BridgeTelemetryBus.setVideoResolutionPreference(isAuto = true, context = context)
     }
   }
 }

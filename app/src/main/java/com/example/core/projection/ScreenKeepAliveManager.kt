@@ -71,7 +71,7 @@ data class ScreenKeepAliveConfig(
     /**
      * Maintains a tiny `1×1 px` non-touchable `TYPE_APPLICATION_OVERLAY` window with
      * `FLAG_KEEP_SCREEN_ON` while USB Mirroring is active so the display never times out
-     * when third-party apps (Yandex Navigator, 2GIS, YouTube) are open.
+     * when third-party apps (2GIS, YouTube, Media Players) are open.
      */
     val keepScreenAwakeOverlay: Boolean = true,
     /**

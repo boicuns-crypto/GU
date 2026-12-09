@@ -5,6 +5,8 @@ import com.example.feature.cockpit.computeVwLeftPanelWidthPx
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlin.math.roundToInt
 
 /**
@@ -218,6 +220,275 @@ data class CarLifeWorkspaceGeometry(
     val isForced16by9: Boolean
 )
 
+/**
+ * Dual split-screen partition inside the active [containerRect] (`1280×720` minus pinned panel if any).
+ * Ensures [primaryPaneRect] and [secondaryPaneRect] stay cleanly inside [containerRect] with zero
+ * clipping and zero overlap with pinned panels.
+ */
+data class SplitScreenWorkspaceGeometry(
+    val containerRect: LayoutRectPx,
+    val primaryPaneRect: LayoutRectPx,
+    val secondaryPaneRect: LayoutRectPx,
+    val gapPx: Int,
+    val primaryFraction: Float
+)
+
+data class SplitSlotCandidate(
+    val packageName: String,
+    val label: String
+)
+
+data class SplitScreenPair(
+    val id: String,
+    val name: String,
+    val primaryPackage: String,
+    val primaryLabel: String,
+    val secondaryPackage: String,
+    val secondaryLabel: String,
+    val primaryFraction: Float = 0.50f,
+    val isPreset: Boolean = false
+)
+
+/**
+ * SharedPreferences-backed manager for Cockpit split-screen application pairs
+ * («2ГИС + Медиа», «2ГИС + YouTube», custom user pairs).
+ */
+object SplitScreenPairPreferences {
+    const val PREFS_NAME = "carlife_split_screen_pairs_prefs"
+    const val KEY_PAIRS_JSON = "pairs_json"
+    const val KEY_ACTIVE_PAIR_ID = "active_pair_id"
+    const val SLOT_APP_MEDIA = "__cockpit_media__"
+    const val SLOT_APP_2GIS_EMBEDDED = "__cockpit_2gis__"
+    const val PKG_2GIS = "ru.dublgis.dgismobile"
+    const val PKG_YOUTUBE = "com.google.android.youtube"
+
+    private val defaultPairs = listOf(
+        SplitScreenPair(
+            id = "preset_2gis_media",
+            name = "2ГИС + Медиа",
+            primaryPackage = PKG_2GIS,
+            primaryLabel = "2ГИС",
+            secondaryPackage = SLOT_APP_MEDIA,
+            secondaryLabel = "Медиа",
+            primaryFraction = 0.58f,
+            isPreset = true
+        ),
+        SplitScreenPair(
+            id = "preset_2gis_youtube",
+            name = "2ГИС + YouTube",
+            primaryPackage = PKG_2GIS,
+            primaryLabel = "2ГИС",
+            secondaryPackage = PKG_YOUTUBE,
+            secondaryLabel = "YouTube",
+            primaryFraction = 0.50f,
+            isPreset = true
+        )
+    )
+
+    private val _pairs = MutableStateFlow(defaultPairs)
+    val pairs: StateFlow<List<SplitScreenPair>> = _pairs.asStateFlow()
+
+    private val _activePairId = MutableStateFlow<String?>(null)
+    val activePairId: StateFlow<String?> = _activePairId.asStateFlow()
+
+    private val _recentSlots = MutableStateFlow(
+        SplitSlotCandidate(PKG_2GIS, "2ГИС") to SplitSlotCandidate(SLOT_APP_MEDIA, "Медиа")
+    )
+    val recentSlots: StateFlow<Pair<SplitSlotCandidate, SplitSlotCandidate>> = _recentSlots.asStateFlow()
+
+    fun init(context: Context): List<SplitScreenPair> {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val rawJson = prefs.getString(KEY_PAIRS_JSON, null)
+        val loaded = if (rawJson.isNullOrBlank()) {
+            persistPairs(prefs, defaultPairs)
+            defaultPairs
+        } else {
+            parsePairs(rawJson).ifEmpty { defaultPairs }
+        }
+        _pairs.value = loaded
+        _activePairId.value = prefs.getString(KEY_ACTIVE_PAIR_ID, null)
+        return loaded
+    }
+
+    fun recordRecentApp(packageName: String, label: String) {
+        if (packageName.isBlank()) return
+        val candidate = SplitSlotCandidate(
+            packageName = packageName.trim(),
+            label = label.trim().ifBlank { packageName.trim() }
+        )
+        val (first, second) = _recentSlots.value
+        if (first.packageName == candidate.packageName) {
+            _recentSlots.value = candidate to second
+        } else if (second.packageName == candidate.packageName) {
+            _recentSlots.value = first to candidate
+        } else {
+            _recentSlots.value = candidate to first
+        }
+    }
+
+    fun getCurrentPairForSaving(): SplitScreenPair {
+        val active = _pairs.value.firstOrNull { it.id == _activePairId.value }
+        if (active != null) {
+            return active
+        }
+        val (first, second) = _recentSlots.value
+        val pLabel = first.label.ifBlank { "2ГИС" }
+        val sLabel = second.label.ifBlank { "Медиа" }
+        return SplitScreenPair(
+            id = "custom_${System.currentTimeMillis()}",
+            name = "$pLabel + $sLabel",
+            primaryPackage = first.packageName,
+            primaryLabel = pLabel,
+            secondaryPackage = second.packageName,
+            secondaryLabel = sLabel,
+            primaryFraction = 0.50f,
+            isPreset = false
+        )
+    }
+
+    fun saveNewPair(
+        context: Context?,
+        name: String,
+        primaryPackage: String,
+        primaryLabel: String,
+        secondaryPackage: String,
+        secondaryLabel: String,
+        primaryFraction: Float = 0.50f
+    ): SplitScreenPair {
+        val cleanPrimaryLabel = primaryLabel.trim().ifBlank { "Приложение 1" }
+        val cleanSecondaryLabel = secondaryLabel.trim().ifBlank { "Приложение 2" }
+        val cleanName = name.trim().ifBlank { "$cleanPrimaryLabel + $cleanSecondaryLabel" }
+        val created = SplitScreenPair(
+            id = "pair_${System.currentTimeMillis()}_${_pairs.value.size}",
+            name = cleanName,
+            primaryPackage = primaryPackage.trim().ifBlank { SLOT_APP_2GIS_EMBEDDED },
+            primaryLabel = cleanPrimaryLabel,
+            secondaryPackage = secondaryPackage.trim().ifBlank { SLOT_APP_MEDIA },
+            secondaryLabel = cleanSecondaryLabel,
+            primaryFraction = primaryFraction.coerceIn(0.35f, 0.70f),
+            isPreset = false
+        )
+        val updated = listOf(created) + _pairs.value
+        _pairs.value = updated
+        if (context != null) {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            persistPairs(prefs, updated)
+        }
+        return created
+    }
+
+    fun renamePair(context: Context?, pairId: String, newName: String): List<SplitScreenPair> {
+        val trimmed = newName.trim()
+        if (trimmed.isEmpty()) return _pairs.value
+        val updated = _pairs.value.map { pair ->
+            if (pair.id == pairId) pair.copy(name = trimmed) else pair
+        }
+        _pairs.value = updated
+        if (context != null) {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            persistPairs(prefs, updated)
+        }
+        return updated
+    }
+
+    fun deletePair(context: Context?, pairId: String): List<SplitScreenPair> {
+        val updated = _pairs.value.filterNot { it.id == pairId }
+        _pairs.value = updated
+        if (_activePairId.value == pairId) {
+            _activePairId.value = null
+        }
+        if (context != null) {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            persistPairs(prefs, updated)
+            if (prefs.getString(KEY_ACTIVE_PAIR_ID, null) == pairId) {
+                prefs.edit().remove(KEY_ACTIVE_PAIR_ID).commit()
+            }
+        }
+        return updated
+    }
+
+    fun setActivePair(context: Context?, pairId: String?) {
+        _activePairId.value = pairId
+        if (context != null) {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.edit().apply {
+                if (pairId == null) remove(KEY_ACTIVE_PAIR_ID) else putString(KEY_ACTIVE_PAIR_ID, pairId)
+            }.commit()
+        }
+    }
+
+    fun updatePairFraction(context: Context?, pairId: String, fraction: Float): List<SplitScreenPair> {
+        val clamped = fraction.coerceIn(0.35f, 0.70f)
+        val updated = _pairs.value.map { pair ->
+            if (pair.id == pairId) pair.copy(primaryFraction = clamped) else pair
+        }
+        _pairs.value = updated
+        if (context != null) {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            persistPairs(prefs, updated)
+        }
+        return updated
+    }
+
+    fun clear(context: Context) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().clear().commit()
+        _pairs.value = defaultPairs
+        _activePairId.value = null
+        _recentSlots.value = SplitSlotCandidate(PKG_2GIS, "2ГИС") to SplitSlotCandidate(SLOT_APP_MEDIA, "Медиа")
+    }
+
+    private fun persistPairs(prefs: android.content.SharedPreferences, items: List<SplitScreenPair>) {
+        val array = JSONArray()
+        items.forEach { item ->
+            array.put(
+                JSONObject().apply {
+                    put("id", item.id)
+                    put("name", item.name)
+                    put("primaryPackage", item.primaryPackage)
+                    put("primaryLabel", item.primaryLabel)
+                    put("secondaryPackage", item.secondaryPackage)
+                    put("secondaryLabel", item.secondaryLabel)
+                    put("primaryFraction", item.primaryFraction.toDouble())
+                    put("isPreset", item.isPreset)
+                }
+            )
+        }
+        prefs.edit().putString(KEY_PAIRS_JSON, array.toString()).commit()
+    }
+
+    private fun parsePairs(rawJson: String): List<SplitScreenPair> {
+        return runCatching {
+            val array = JSONArray(rawJson)
+            buildList {
+                for (i in 0 until array.length()) {
+                    val obj = array.optJSONObject(i) ?: continue
+                    val id = obj.optString("id").takeIf { it.isNotBlank() } ?: continue
+                    val name = obj.optString("name").takeIf { it.isNotBlank() } ?: continue
+                    val pPkg = obj.optString("primaryPackage").takeIf { it.isNotBlank() } ?: continue
+                    val pLabel = obj.optString("primaryLabel").takeIf { it.isNotBlank() } ?: pPkg
+                    val sPkg = obj.optString("secondaryPackage").takeIf { it.isNotBlank() } ?: continue
+                    val sLabel = obj.optString("secondaryLabel").takeIf { it.isNotBlank() } ?: sPkg
+                    val fraction = obj.optDouble("primaryFraction", 0.50).toFloat().coerceIn(0.35f, 0.70f)
+                    val isPreset = obj.optBoolean("isPreset", false)
+                    add(
+                        SplitScreenPair(
+                            id = id,
+                            name = name,
+                            primaryPackage = pPkg,
+                            primaryLabel = pLabel,
+                            secondaryPackage = sPkg,
+                            secondaryLabel = sLabel,
+                            primaryFraction = fraction,
+                            isPreset = isPreset
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+}
+
 object CarLifeViewportCalculator {
     const val BASE_WIDTH_PX = 1280
     const val BASE_HEIGHT_PX = 720
@@ -357,6 +628,41 @@ object CarLifeViewportCalculator {
             top = top,
             right = left + fitW,
             bottom = top + fitH
+        )
+    }
+
+    /**
+     * Partitions [containerRect] into non-overlapping left ([primaryPaneRect]) and right
+     * ([secondaryPaneRect]) regions separated by [gapPx], respecting `1280×720` bounds
+     * and any pinned side panel outside [containerRect].
+     */
+    fun computeSplitScreenBounds(
+        containerRect: LayoutRectPx,
+        primaryFraction: Float = 0.50f,
+        gapPx: Int = 8
+    ): SplitScreenWorkspaceGeometry {
+        val safeW = containerRect.width.coerceAtLeast(16)
+        val safeGap = gapPx.coerceIn(0, (safeW / 6).coerceAtLeast(0))
+        val clampedFraction = primaryFraction.coerceIn(0.35f, 0.70f)
+        val availW = (safeW - safeGap).coerceAtLeast(2)
+        val primaryW = (availW * clampedFraction).roundToInt().coerceIn(1, availW - 1)
+        val secondaryLeft = (containerRect.left + primaryW + safeGap).coerceAtMost(containerRect.right)
+        return SplitScreenWorkspaceGeometry(
+            containerRect = containerRect,
+            primaryPaneRect = LayoutRectPx(
+                left = containerRect.left,
+                top = containerRect.top,
+                right = containerRect.left + primaryW,
+                bottom = containerRect.bottom
+            ),
+            secondaryPaneRect = LayoutRectPx(
+                left = secondaryLeft,
+                top = containerRect.top,
+                right = containerRect.right,
+                bottom = containerRect.bottom
+            ),
+            gapPx = safeGap,
+            primaryFraction = clampedFraction
         )
     }
 }

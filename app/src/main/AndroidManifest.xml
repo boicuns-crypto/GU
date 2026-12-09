@@ -35,9 +35,7 @@
             <category android:name="android.intent.category.LAUNCHER" />
         </intent>
         <package android:name="moe.shizuku.privileged.api" />
-        <package android:name="ru.yandex.yandexnavi" />
         <package android:name="ru.dublgis.dgismobile" />
-        <package android:name="ru.yandex.yandexmaps" />
     </queries>
 
     <application

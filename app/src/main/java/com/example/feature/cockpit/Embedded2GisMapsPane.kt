@@ -64,11 +64,11 @@ import java.lang.ref.WeakReference
 import kotlinx.coroutines.delay
 
 /**
- * Controller holding a weak reference to the persistent embedded Yandex Maps [WebView]
- * so the left VW panel («Назад», «Карта») can interact with it without ever destroying
- * or reloading the map.
+ * Controller holding a weak reference to the persistent embedded 2GIS [WebView]
+ * so the left VW panel («Назад», «Карта») and Split-Screen panes can interact with it
+ * without destroying or reloading the map.
  */
-class EmbeddedYandexMapsController {
+class Embedded2GisMapsController {
     private var webViewRef: WeakReference<WebView>? = null
 
     internal fun attach(webView: WebView) {
@@ -107,7 +107,7 @@ class EmbeddedYandexMapsController {
         wv.evaluateJavascript(
             """
             (function() {
-              var btn = document.querySelector('[aria-label*="Приблизить"], [class*="zoom-control__zoom-in"], [data-action="zoom-in"]');
+              var btn = document.querySelector('[aria-label*="Приблизить"], [title*="Приблизить"], [class*="zoom"][aria-label*="+"]');
               if (btn) { btn.click(); return true; }
               return false;
             })();
@@ -124,7 +124,7 @@ class EmbeddedYandexMapsController {
         wv.evaluateJavascript(
             """
             (function() {
-              var btn = document.querySelector('[aria-label*="Отдалить"], [class*="zoom-control__zoom-out"], [data-action="zoom-out"]');
+              var btn = document.querySelector('[aria-label*="Отдалить"], [title*="Отдалить"], [class*="zoom"][aria-label*="-"]');
               if (btn) { btn.click(); return true; }
               return false;
             })();
@@ -141,35 +141,34 @@ class EmbeddedYandexMapsController {
         wv.evaluateJavascript(
             """
             (function() {
-              var locBtn = document.querySelector('[aria-label*="Моё местоположение"], [aria-label*="местоположение"], [class*="geolocation-control"]');
+              var locBtn = document.querySelector('[aria-label*="Моё местоположение"], [aria-label*="Геолокация"], [class*="geolocation"]');
               if (locBtn) { locBtn.click(); return true; }
               return false;
             })();
             """.trimIndent()
         ) { clicked ->
             val currentUrl = wv.url.orEmpty()
-            if (clicked != "true" || !currentUrl.contains("yandex")) {
-                wv.loadUrl(YANDEX_MAPS_TRAFFIC_URL)
+            if (clicked != "true" || !currentUrl.contains("2gis")) {
+                wv.loadUrl(DGIS_MAIN_URL)
             }
         }
     }
 
     companion object {
-        const val YANDEX_MAPS_TRAFFIC_URL = "https://yandex.ru/maps/?l=trf"
-        const val YANDEX_MAPS_WIDGET_URL = "https://yandex.ru/map-widget/v1/?ll=37.617635%2C55.755814&z=11&l=map%2Ctrf"
-        const val YANDEX_MAPS_ALT_URL = "https://yandex.com/maps/?l=trf"
+        const val DGIS_MAIN_URL = "https://2gis.ru/"
+        const val DGIS_ALT_URL = "https://2gis.com/"
+        const val DGIS_TRAFFIC_URL = "https://2gis.ru/?traffic"
 
-        fun buildWidgetUrl(
+        fun buildCityUrl(
             lon: Double = 37.617635,
             lat: Double = 55.755814,
-            zoom: Int = 11
-        ): String = "https://yandex.ru/map-widget/v1/?ll=$lon%2C$lat&z=$zoom&l=map%2Ctrf"
+            zoom: Int = 12
+        ): String = "https://2gis.ru/geo/$lon%2C$lat?m=$lon%2C$lat%2F$zoom"
 
-        fun isSmartCaptchaOrErrorPage(url: String?, title: String?): Boolean {
+        fun isBlockedOrErrorPage(url: String?, title: String?): Boolean {
             val u = url.orEmpty().lowercase()
             val t = title.orEmpty().lowercase()
-            return u.contains("showcaptcha") ||
-                u.contains("captcha") ||
+            return u.contains("captcha") ||
                 t.contains("вы не робот") ||
                 t.contains("robot") ||
                 t.contains("captcha") ||
@@ -187,8 +186,8 @@ class EmbeddedYandexMapsController {
         }
 
         /**
-         * Strips Android WebView `; wv` marker from User-Agent so Yandex Maps serves full
-         * interactive web maps rather than blocking inside a redirect/app-install interstitial.
+         * Strips Android WebView `; wv` marker from User-Agent so 2GIS serves the full
+         * interactive web map cleanly instead of showing a mobile app interstitial.
          */
         fun normalizeUserAgent(rawUa: String?): String {
             val base = rawUa.orEmpty().trim()
@@ -202,23 +201,21 @@ class EmbeddedYandexMapsController {
         }
 
         /**
-         * Lightweight DOM/CSS cleanup hiding only Yandex's "Продолжить в приложении / Скачать"
-         * smart-app banner so the embedded map uses 100% of the Cockpit viewport cleanly.
+         * Lightweight DOM/CSS cleanup hiding 2GIS "Открыть в приложении / Скачать 2ГИС"
+         * overlays so the embedded map uses 100% of the Cockpit viewport cleanly.
          */
         internal const val HIDE_SMART_BANNER_JS = """
             (function() {
               try {
-                if (!document.getElementById('vw-jetta-clean-map-style')) {
+                if (!document.getElementById('vw-jetta-clean-2gis-style')) {
                   var style = document.createElement('style');
-                  style.id = 'vw-jetta-clean-map-style';
+                  style.id = 'vw-jetta-clean-2gis-style';
                   style.textContent = [
+                    '[class*="smartBanner"]',
                     '[class*="smart-banner"]',
-                    '[class*="smartbanner"]',
+                    '[class*="appBanner"]',
                     '[class*="app-promo"]',
-                    '[class*="promo-banner"]',
-                    '[class*="download-banner"]',
-                    '[class*="mobile-app-banner"]',
-                    '[data-testid*="smart-banner"]'
+                    '[class*="downloadBanner"]'
                   ].join(',') + '{ display: none !important; height: 0 !important; visibility: hidden !important; pointer-events: none !important; }';
                   (document.head || document.documentElement).appendChild(style);
                 }
@@ -228,7 +225,7 @@ class EmbeddedYandexMapsController {
                     var el = nodes[i];
                     if (!el || el.offsetHeight <= 0 || el.offsetHeight > 110) continue;
                     var txt = (el.innerText || '').trim();
-                    if ((txt.indexOf('Продолжить в приложении') !== -1 || txt.indexOf('Открыть в приложении') !== -1) &&
+                    if ((txt.indexOf('Открыть в 2ГИС') !== -1 || txt.indexOf('Открыть в приложении') !== -1 || txt.indexOf('Продолжить в приложении') !== -1) &&
                         (txt.indexOf('Скачать') !== -1 || txt.indexOf('Открыть') !== -1)) {
                       el.style.setProperty('display', 'none', 'important');
                     }
@@ -243,36 +240,34 @@ class EmbeddedYandexMapsController {
             })();
         """
 
-        internal fun isTrustedYandexOrigin(origin: String?): Boolean {
+        internal fun isTrusted2GisOrigin(origin: String?): Boolean {
             if (origin.isNullOrBlank()) return false
             val lower = origin.lowercase()
-            return lower.startsWith("https://yandex.ru") ||
-                lower.startsWith("https://www.yandex.ru") ||
-                lower.startsWith("https://maps.yandex.ru") ||
-                lower.startsWith("https://m.yandex.ru") ||
-                lower.startsWith("https://yandex.com") ||
-                lower.startsWith("https://www.yandex.com") ||
-                lower.startsWith("https://ya.ru")
+            return lower.startsWith("https://2gis.ru") ||
+                lower.startsWith("https://www.2gis.ru") ||
+                lower.startsWith("https://m.2gis.ru") ||
+                lower.startsWith("https://2gis.com") ||
+                lower.startsWith("https://www.2gis.com") ||
+                lower.startsWith("https://m.2gis.com") ||
+                lower.startsWith("https://2gis.kz") ||
+                lower.startsWith("https://2gis.kg") ||
+                lower.startsWith("https://2gis.ae") ||
+                lower.startsWith("https://2gis.az")
         }
     }
 }
 
 /**
- * Persistent embedded Yandex Maps (`https://yandex.ru/maps/?l=trf`) pane for Standard Cockpit mode.
+ * Persistent embedded 2GIS (`https://2gis.ru/`) pane for Standard Cockpit mode & Split-Screen.
  *
- * Kept alive in the composition tree and toggled via visibility (`isVisible`) so switching between
- * the 4×3 App Grid and Yandex Maps is instant with zero WebView recreation.
- *
- * Uses `RENDERER_PRIORITY_IMPORTANT` on VirtualDisplay Presentation, verifies network availability,
- * auto-recovers from WebView renderer kills (with software-layer fallback if needed), detects
- * SmartCaptcha / blank SPA stalls cleanly with automatic fallback to `map-widget/v1`, and provides
- * a quick Full / Widget toggle in the error or toolbar controls.
+ * Kept alive in the composition tree when visible so switching between the App Grid, Split-Screen,
+ * and 2GIS is fast without recreating the WebView unnecessarily.
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-fun EmbeddedYandexMapsPane(
+fun Embedded2GisMapsPane(
     isVisible: Boolean,
-    controller: EmbeddedYandexMapsController,
+    controller: Embedded2GisMapsController,
     onCloseToGrid: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -281,27 +276,25 @@ fun EmbeddedYandexMapsPane(
     var isPageLoading by remember { mutableStateOf(true) }
     var loadProgress by remember { mutableIntStateOf(0) }
     var loadErrorMessage by remember { mutableStateOf<String?>(null) }
-    var activeUrl by remember { mutableStateOf(EmbeddedYandexMapsController.YANDEX_MAPS_TRAFFIC_URL) }
-    var attemptedWidgetFallback by remember { mutableStateOf(false) }
+    var activeUrl by remember { mutableStateOf(Embedded2GisMapsController.DGIS_MAIN_URL) }
     var attemptedComFallback by remember { mutableStateOf(false) }
     var renderRecreateEpoch by remember { mutableIntStateOf(0) }
     var useSoftwareLayerFallback by remember { mutableStateOf(false) }
     var webViewHolder by remember { mutableStateOf<WebView?>(null) }
 
-    fun switchToWidgetFallback() {
-        attemptedWidgetFallback = true
-        val widgetUrl = EmbeddedYandexMapsController.buildWidgetUrl()
-        activeUrl = widgetUrl
+    fun switchToComFallback() {
+        attemptedComFallback = true
+        activeUrl = Embedded2GisMapsController.DGIS_ALT_URL
         loadErrorMessage = null
         isPageLoading = true
         loadProgress = 10
-        webViewHolder?.loadUrl(widgetUrl)
+        webViewHolder?.loadUrl(Embedded2GisMapsController.DGIS_ALT_URL)
     }
 
     LaunchedEffect(isVisible) {
-        if (isVisible && !EmbeddedYandexMapsController.isNetworkAvailable(context)) {
+        if (isVisible && !Embedded2GisMapsController.isNetworkAvailable(context)) {
             isPageLoading = false
-            loadErrorMessage = "Нет подключения к интернету на смартфоне для загрузки Яндекс Карт."
+            loadErrorMessage = "Нет подключения к интернету на смартфоне для загрузки 2ГИС."
         }
     }
 
@@ -309,14 +302,10 @@ fun EmbeddedYandexMapsPane(
         if (isVisible && isPageLoading) {
             delay(12_000L)
             if (isPageLoading && loadErrorMessage == null) {
-                if (!attemptedWidgetFallback && activeUrl == EmbeddedYandexMapsController.YANDEX_MAPS_TRAFFIC_URL) {
-                    switchToWidgetFallback()
-                } else if (!attemptedComFallback && activeUrl != EmbeddedYandexMapsController.YANDEX_MAPS_ALT_URL) {
-                    attemptedComFallback = true
-                    activeUrl = EmbeddedYandexMapsController.YANDEX_MAPS_ALT_URL
-                    webViewHolder?.loadUrl(EmbeddedYandexMapsController.YANDEX_MAPS_ALT_URL)
+                if (!attemptedComFallback && activeUrl != Embedded2GisMapsController.DGIS_ALT_URL) {
+                    switchToComFallback()
                 } else {
-                    loadErrorMessage = "Превышено время ожидания загрузки Яндекс Карт. Проверьте интернет-соединение на смартфоне."
+                    loadErrorMessage = "Превышено время ожидания загрузки 2ГИС. Проверьте интернет-соединение на смартфоне."
                     isPageLoading = false
                 }
             }
@@ -339,7 +328,7 @@ fun EmbeddedYandexMapsPane(
     Card(
         modifier = modifier
             .fillMaxSize()
-            .testTag("embedded_yandex_maps_pane"),
+            .testTag("embedded_2gis_maps_pane"),
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = colorScheme.surface),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
@@ -350,7 +339,7 @@ fun EmbeddedYandexMapsPane(
                 AndroidView(
                     modifier = Modifier
                         .fillMaxSize()
-                        .testTag("yandex_maps_webview"),
+                        .testTag("dgis_maps_webview"),
                     factory = { ctx ->
                         WebView(ctx).apply {
                             setLayerType(
@@ -384,7 +373,7 @@ fun EmbeddedYandexMapsPane(
                                 mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                                 cacheMode = WebSettings.LOAD_DEFAULT
                                 mediaPlaybackRequiresUserGesture = false
-                                userAgentString = EmbeddedYandexMapsController.normalizeUserAgent(userAgentString)
+                                userAgentString = Embedded2GisMapsController.normalizeUserAgent(userAgentString)
                             }
 
                             webViewClient = object : WebViewClient() {
@@ -392,15 +381,8 @@ fun EmbeddedYandexMapsPane(
                                     view: WebView?,
                                     request: WebResourceRequest?
                                 ): Boolean {
-                                    val urlStr = request?.url?.toString().orEmpty()
                                     val scheme = request?.url?.scheme?.lowercase().orEmpty()
                                     if (scheme != "http" && scheme != "https") {
-                                        return true
-                                    }
-                                    if (!attemptedWidgetFallback &&
-                                        EmbeddedYandexMapsController.isSmartCaptchaOrErrorPage(urlStr, null)
-                                    ) {
-                                        switchToWidgetFallback()
                                         return true
                                     }
                                     return false
@@ -417,16 +399,16 @@ fun EmbeddedYandexMapsPane(
 
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     val title = view?.title
-                                    if (!attemptedWidgetFallback &&
-                                        EmbeddedYandexMapsController.isSmartCaptchaOrErrorPage(url, title)
+                                    if (!attemptedComFallback &&
+                                        Embedded2GisMapsController.isBlockedOrErrorPage(url, title)
                                     ) {
-                                        switchToWidgetFallback()
+                                        switchToComFallback()
                                         return
                                     }
                                     isPageLoading = false
                                     loadProgress = 100
                                     view?.evaluateJavascript(
-                                        EmbeddedYandexMapsController.HIDE_SMART_BANNER_JS,
+                                        Embedded2GisMapsController.HIDE_SMART_BANNER_JS,
                                         null
                                     )
                                 }
@@ -438,25 +420,17 @@ fun EmbeddedYandexMapsPane(
                                 ) {
                                     if (request?.isForMainFrame != true) return
                                     val desc = error?.description?.toString().orEmpty()
-                                    if (!attemptedWidgetFallback && activeUrl == EmbeddedYandexMapsController.YANDEX_MAPS_TRAFFIC_URL) {
-                                        view?.post { switchToWidgetFallback() }
-                                        return
-                                    }
-                                    if (!attemptedComFallback && activeUrl != EmbeddedYandexMapsController.YANDEX_MAPS_ALT_URL) {
-                                        attemptedComFallback = true
-                                        activeUrl = EmbeddedYandexMapsController.YANDEX_MAPS_ALT_URL
-                                        view?.post {
-                                            view.loadUrl(EmbeddedYandexMapsController.YANDEX_MAPS_ALT_URL)
-                                        }
+                                    if (!attemptedComFallback && activeUrl != Embedded2GisMapsController.DGIS_ALT_URL) {
+                                        view?.post { switchToComFallback() }
                                         return
                                     }
                                     isPageLoading = false
-                                    loadErrorMessage = if (!EmbeddedYandexMapsController.isNetworkAvailable(ctx)) {
-                                        "Нет интернет-соединения на смартфоне для загрузки Яндекс Карт."
+                                    loadErrorMessage = if (!Embedded2GisMapsController.isNetworkAvailable(ctx)) {
+                                        "Нет интернет-соединения на смартфоне для загрузки 2ГИС."
                                     } else if (desc.isNotBlank()) {
-                                        "Не удалось загрузить Яндекс Карты: $desc"
+                                        "Не удалось загрузить 2ГИС: $desc"
                                     } else {
-                                        "Не удалось загрузить Яндекс Карты. Проверьте доступ к интернету."
+                                        "Не удалось загрузить 2ГИС. Проверьте доступ к интернету."
                                     }
                                 }
 
@@ -468,12 +442,12 @@ fun EmbeddedYandexMapsPane(
                                     if (request?.isForMainFrame != true) return
                                     val code = errorResponse?.statusCode ?: 0
                                     if (code >= 400) {
-                                        if (!attemptedWidgetFallback && !activeUrl.contains("map-widget")) {
-                                            view?.post { switchToWidgetFallback() }
+                                        if (!attemptedComFallback && activeUrl != Embedded2GisMapsController.DGIS_ALT_URL) {
+                                            view?.post { switchToComFallback() }
                                             return
                                         }
                                         isPageLoading = false
-                                        loadErrorMessage = "Сервер Яндекс Карт ответил с ошибкой HTTP $code"
+                                        loadErrorMessage = "Сервер 2ГИС ответил с ошибкой HTTP $code"
                                     }
                                 }
 
@@ -484,7 +458,7 @@ fun EmbeddedYandexMapsPane(
                                 ) {
                                     handler?.cancel()
                                     isPageLoading = false
-                                    loadErrorMessage = "Ошибка защищённого соединения SSL при открытии Яндекс Карт"
+                                    loadErrorMessage = "Ошибка защищённого соединения SSL при открытии 2ГИС"
                                 }
 
                                 override fun onRenderProcessGone(
@@ -505,7 +479,7 @@ fun EmbeddedYandexMapsPane(
                                         renderRecreateEpoch++
                                     } else {
                                         isPageLoading = false
-                                        loadErrorMessage = "Рендер карты был остановлен системой. Нажмите «Обновить»."
+                                        loadErrorMessage = "Рендер 2ГИС был остановлен системой. Нажмите «Обновить»."
                                     }
                                     return true
                                 }
@@ -523,17 +497,17 @@ fun EmbeddedYandexMapsPane(
                                     origin: String?,
                                     callback: GeolocationPermissions.Callback?
                                 ) {
-                                    val allow = EmbeddedYandexMapsController.isTrustedYandexOrigin(origin)
+                                    val allow = Embedded2GisMapsController.isTrusted2GisOrigin(origin)
                                     callback?.invoke(origin, allow, false)
                                 }
                             }
 
                             visibility = if (isVisible) View.VISIBLE else View.INVISIBLE
-                            if (EmbeddedYandexMapsController.isNetworkAvailable(ctx)) {
+                            if (Embedded2GisMapsController.isNetworkAvailable(ctx)) {
                                 loadUrl(activeUrl)
                             } else {
                                 isPageLoading = false
-                                loadErrorMessage = "Нет интернет-соединения на смартфоне для загрузки Яндекс Карт."
+                                loadErrorMessage = "Нет интернет-соединения на смартфоне для загрузки 2ГИС."
                             }
                             controller.attach(this)
                             webViewHolder = this
@@ -551,7 +525,6 @@ fun EmbeddedYandexMapsPane(
                 )
             }
 
-            // Progress indicator shown ONLY while loading
             if (isPageLoading) {
                 LinearProgressIndicator(
                     progress = { (loadProgress / 100f).coerceIn(0.05f, 1f) },
@@ -559,22 +532,18 @@ fun EmbeddedYandexMapsPane(
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
                         .height(3.dp)
-                        .testTag("yandex_maps_loading_indicator"),
+                        .testTag("dgis_maps_loading_indicator"),
                     color = colorScheme.primary,
                     trackColor = colorScheme.surfaceVariant
                 )
             }
 
-            // Manual quick switch Full <-> Widget in corner for easy recovery on VirtualDisplay
             OutlinedButton(
                 onClick = {
-                    val isCurrentlyWidget = activeUrl.contains("map-widget")
-                    val nextUrl = if (isCurrentlyWidget) {
-                        attemptedWidgetFallback = false
-                        EmbeddedYandexMapsController.YANDEX_MAPS_TRAFFIC_URL
+                    val nextUrl = if (activeUrl == Embedded2GisMapsController.DGIS_MAIN_URL) {
+                        Embedded2GisMapsController.DGIS_ALT_URL
                     } else {
-                        attemptedWidgetFallback = true
-                        EmbeddedYandexMapsController.buildWidgetUrl()
+                        Embedded2GisMapsController.DGIS_MAIN_URL
                     }
                     activeUrl = nextUrl
                     loadErrorMessage = null
@@ -585,23 +554,22 @@ fun EmbeddedYandexMapsPane(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(8.dp)
-                    .testTag("yandex_maps_mode_toggle_btn"),
+                    .testTag("dgis_maps_mode_toggle_btn"),
                 shape = RoundedCornerShape(8.dp)
             ) {
                 Text(
-                    text = if (activeUrl.contains("map-widget")) "Полная" else "Виджет",
+                    text = if (activeUrl == Embedded2GisMapsController.DGIS_MAIN_URL) "2gis.com" else "2gis.ru",
                     style = MaterialTheme.typography.labelSmall
                 )
             }
 
-            // Clear diagnostic fallback overlay when WebView cannot reach Yandex
             val err = loadErrorMessage
             if (err != null) {
                 Surface(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(16.dp)
-                        .testTag("yandex_maps_error_overlay"),
+                        .testTag("dgis_maps_error_overlay"),
                     color = colorScheme.surface.copy(alpha = 0.96f),
                     shape = RoundedCornerShape(12.dp),
                     border = BorderStroke(1.dp, colorScheme.outline)
@@ -615,13 +583,13 @@ fun EmbeddedYandexMapsPane(
                     ) {
                         Icon(
                             imageVector = CockpitIcons.Map,
-                            contentDescription = "Яндекс Карты",
+                            contentDescription = "2ГИС",
                             tint = colorScheme.primary,
                             modifier = Modifier.size(36.dp)
                         )
                         Spacer(modifier = Modifier.height(10.dp))
                         Text(
-                            text = "Яндекс Карты не загрузились",
+                            text = "2ГИС не загрузился",
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = colorScheme.onSurface,
                             textAlign = TextAlign.Center
@@ -638,8 +606,8 @@ fun EmbeddedYandexMapsPane(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
                                 onClick = {
-                                    if (!EmbeddedYandexMapsController.isNetworkAvailable(context)) {
-                                        loadErrorMessage = "Нет интернет-соединения на смартфоне для загрузки Яндекс Карт."
+                                    if (!Embedded2GisMapsController.isNetworkAvailable(context)) {
+                                        loadErrorMessage = "Нет интернет-соединения на смартфоне для загрузки 2ГИС."
                                         isPageLoading = false
                                         return@Button
                                     }
@@ -652,7 +620,7 @@ fun EmbeddedYandexMapsPane(
                                         webViewHolder?.loadUrl(activeUrl)
                                     }
                                 },
-                                modifier = Modifier.testTag("yandex_maps_retry_btn")
+                                modifier = Modifier.testTag("dgis_maps_retry_btn")
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Refresh,
@@ -663,37 +631,14 @@ fun EmbeddedYandexMapsPane(
                                 Text("Обновить")
                             }
                             OutlinedButton(
-                                onClick = {
-                                    val nextUrl = when {
-                                        !activeUrl.contains("map-widget") -> {
-                                            attemptedWidgetFallback = true
-                                            EmbeddedYandexMapsController.buildWidgetUrl()
-                                        }
-                                        activeUrl != EmbeddedYandexMapsController.YANDEX_MAPS_ALT_URL -> {
-                                            attemptedComFallback = true
-                                            EmbeddedYandexMapsController.YANDEX_MAPS_ALT_URL
-                                        }
-                                        else -> EmbeddedYandexMapsController.YANDEX_MAPS_TRAFFIC_URL
-                                    }
-                                    activeUrl = nextUrl
-                                    loadErrorMessage = null
-                                    isPageLoading = true
-                                    loadProgress = 0
-                                    webViewHolder?.loadUrl(nextUrl)
-                                },
-                                modifier = Modifier.testTag("yandex_maps_switch_mirror_btn")
+                                onClick = { switchToComFallback() },
+                                modifier = Modifier.testTag("dgis_maps_switch_mirror_btn")
                             ) {
-                                Text(
-                                    when {
-                                        !activeUrl.contains("map-widget") -> "Виджет"
-                                        activeUrl != EmbeddedYandexMapsController.YANDEX_MAPS_ALT_URL -> "yandex.com/maps"
-                                        else -> "yandex.ru/maps"
-                                    }
-                                )
+                                Text("2gis.com")
                             }
                             OutlinedButton(
                                 onClick = onCloseToGrid,
-                                modifier = Modifier.testTag("yandex_maps_close_btn")
+                                modifier = Modifier.testTag("dgis_maps_close_btn")
                             ) {
                                 Text("К приложениям")
                             }

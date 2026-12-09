@@ -142,6 +142,7 @@ data class BridgeRuntimeState(
     val configuredWidth: Int = 1280,
     val configuredHeight: Int = 720,
     val configuredBitrateBps: Int = 2_000_000,
+    val applyResolutionOnCableConnect: Boolean = false,
     val autoTestState: AutoTestState = AutoTestState(),
     val lastTouchOrKeyEvent: String = "None — Waiting for Touch/Hardkey Channel (0x0006)",
     val lastSteeringWheelKeyEvent: String = "Ожидание нажатия кнопки на руле (0x00060008)",
@@ -200,6 +201,7 @@ object BridgeTelemetryBus {
         val savedManualH = VideoResolutionPreferences.loadManualHeight(context)
         val savedBitrateBps = VideoResolutionPreferences.loadBitrateBps(context)
         val savedNestedHeader = VideoResolutionPreferences.loadNestedVideoHeader(context)
+        val savedApplyOnCable = VideoResolutionPreferences.isApplyResolutionOnCableConnect(context)
         val savedProfile = HandshakeTestProfile.fromId(
             VideoResolutionPreferences.loadHandshakeProfileId(context)
         )
@@ -210,6 +212,7 @@ object BridgeTelemetryBus {
                 configuredWidth = if (savedAutoRes) it.configuredWidth else savedManualW,
                 configuredHeight = if (savedAutoRes) it.configuredHeight else savedManualH,
                 configuredBitrateBps = savedBitrateBps,
+                applyResolutionOnCableConnect = savedApplyOnCable,
                 useNestedVideoMsgHeader = savedNestedHeader,
                 handshakeTestProfile = savedProfile,
                 controlSession = it.controlSession.copy(
@@ -224,6 +227,22 @@ object BridgeTelemetryBus {
             )
         }
         return saved
+    }
+
+    fun setApplyResolutionOnCableConnect(enabled: Boolean, context: Context? = null) {
+        if (context != null) {
+            VideoResolutionPreferences.saveApplyResolutionOnCableConnect(context, enabled)
+        }
+        _runtimeState.update { current ->
+            current.copy(
+                applyResolutionOnCableConnect = enabled,
+                lastProtocolEvent = if (enabled) {
+                    "Разрешение потока при подключении кабеля: ВКЛ (со след. сессии, без изменения экрана телефона)"
+                } else {
+                    "Разрешение потока при подключении кабеля: ВЫКЛ"
+                }
+            )
+        }
     }
 
     fun setVideoResolutionPreference(
@@ -515,6 +534,18 @@ object VideoResolutionPreferences {
     private const val KEY_BITRATE_BPS = "configured_bitrate_bps"
     private const val KEY_NESTED_VIDEO_HEADER = "use_nested_video_header"
     private const val KEY_HANDSHAKE_PROFILE_ID = "handshake_test_profile_id"
+    private const val KEY_APPLY_RESOLUTION_ON_CABLE_CONNECT = "apply_resolution_on_cable_connect"
+
+    fun isApplyResolutionOnCableConnect(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_APPLY_RESOLUTION_ON_CABLE_CONNECT, false)
+
+    fun saveApplyResolutionOnCableConnect(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_APPLY_RESOLUTION_ON_CABLE_CONNECT, enabled)
+            .commit()
+    }
 
     fun isAutoHuResolution(context: Context): Boolean =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -1284,6 +1315,45 @@ class BridgeForegroundService : Service() {
                             hasSentAudioInitInSession = false
                             setVideoStreamingReady(false)
                             resetVideoLogFlags()
+
+                            // When enabled, apply configured stream/VirtualDisplay resolution strictly
+                            // to the broadcast stream for this new USB cable session (never alters phone wm size).
+                            if (VideoResolutionPreferences.isApplyResolutionOnCableConnect(applicationContext)) {
+                                val nextAuto = VideoResolutionPreferences.isAutoHuResolution(applicationContext)
+                                val nextW = if (nextAuto) {
+                                    val reqW = controlStateMachine.sessionState.value.huRequestedWidth
+                                    if (reqW in 480..3840) {
+                                        com.example.protocol.carlife.CarlifeVideoEncoderInfoProto.alignToMultipleOf16(reqW, 480, 3840)
+                                    } else {
+                                        1280
+                                    }
+                                } else {
+                                    VideoResolutionPreferences.loadManualWidth(applicationContext)
+                                }
+                                val nextH = if (nextAuto) {
+                                    val reqH = controlStateMachine.sessionState.value.huRequestedHeight
+                                    if (reqH in 272..2160) {
+                                        com.example.protocol.carlife.CarlifeVideoEncoderInfoProto.alignToMultipleOf16(reqH, 272, 2160)
+                                    } else {
+                                        720
+                                    }
+                                } else {
+                                    VideoResolutionPreferences.loadManualHeight(applicationContext)
+                                }
+                                isAutoHuResolution = nextAuto
+                                activeWidth = nextW
+                                activeHeight = nextH
+                                controlStateMachine.setAutoHuResolution(nextAuto)
+                                controlStateMachine.setPreferredResolution(nextW, nextH)
+                                BridgeTelemetryBus.updateState {
+                                    it.copy(
+                                        isAutoHuResolution = nextAuto,
+                                        configuredWidth = nextW,
+                                        configuredHeight = nextH,
+                                        controlSession = controlStateMachine.sessionState.value
+                                    )
+                                }
+                            }
                         }
                         BridgeTelemetryBus.updateState { current ->
                             current.copy(

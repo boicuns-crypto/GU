@@ -73,7 +73,7 @@ object ConnectionModeRequirements {
         AppMode.COCKPIT -> ModeConnectionGuideSpec(
             mode = AppMode.COCKPIT,
             headline = "Режим «Кокпит» (панель VW + встроенная карта)",
-            summary = "Выводит на экран ГУ левую панель VW с часами/плеером, сетку приложений и встроенные Яндекс Карты.",
+            summary = "Выводит на экран ГУ левую панель VW с часами/плеером, сетку приложений и встроенную карту 2ГИС.",
             mandatoryChecklistNote = "Спец. возможности и Shizuku не требуются — касания с ГУ работают напрямую внутри Кокпита.",
             mediaProjectionRelevance = RequirementRelevance.OPTIONAL_FEATURE,
             mediaProjectionBadge = "Для звука 0x0003",
@@ -103,7 +103,7 @@ object ConnectionModeRequirements {
                 PermissionRequirementSpec(
                     key = AppPermissionKey.FINE_LOCATION,
                     title = "Геолокация (ACCESS_FINE_LOCATION)",
-                    reason = "Определение позиции и пробок во встроенных Яндекс Картах.",
+                    reason = "Определение позиции и маршрутов во встроенной карте 2ГИС.",
                     relevance = RequirementRelevance.REQUIRED,
                     roleBadge = "Обязательно"
                 ),
@@ -124,7 +124,7 @@ object ConnectionModeRequirements {
                 PermissionRequirementSpec(
                     key = AppPermissionKey.OVERLAY,
                     title = "Поверх других окон (Overlay)",
-                    reason = "Нужно только в «Shizuku» (панель поверх Навигатора) или для затемнения в «Зеркало».",
+                    reason = "Нужно только в «Shizuku» (панель поверх 2ГИС) или для затемнения в «Зеркало».",
                     relevance = RequirementRelevance.NOT_NEEDED,
                     roleBadge = "Не требуется"
                 ),
@@ -209,7 +209,7 @@ object ConnectionModeRequirements {
         AppMode.SHIZUKU_COCKPIT -> ModeConnectionGuideSpec(
             mode = AppMode.SHIZUKU_COCKPIT,
             headline = "Режим «Кокпит + Shizuku» (второй виртуальный экран)",
-            summary = "Запускает настоящий Яндекс Навигатор или 2ГИС на отдельном виртуальном дисплее и рисует слева панель VW поверх.",
+            summary = "Запускает настоящий 2ГИС или медиаплеер на отдельном виртуальном дисплее и рисует слева панель VW поверх.",
             mandatoryChecklistNote = "Требуется запущенная служба Shizuku (через Отладку по Wi-Fi), Overlay и доступ к медиаплееру. Спец. возможности не нужны.",
             mediaProjectionRelevance = RequirementRelevance.OPTIONAL_FEATURE,
             mediaProjectionBadge = "Для звука 0x0003",
@@ -232,14 +232,14 @@ object ConnectionModeRequirements {
                 PermissionRequirementSpec(
                     key = AppPermissionKey.SHIZUKU,
                     title = "Доступ Shizuku",
-                    reason = "Обязателен: запуск Навигатора/2ГИС на втором экране и прямой ввод тача/клавиш.",
+                    reason = "Обязателен: запуск 2ГИС и выбранных приложений на втором экране, а также прямой ввод тача/клавиш.",
                     relevance = RequirementRelevance.REQUIRED,
                     roleBadge = "Обязательно"
                 ),
                 PermissionRequirementSpec(
                     key = AppPermissionKey.OVERLAY,
                     title = "Поверх других окон (Overlay)",
-                    reason = "Обязателен: закрепляет левую панель VW (часы, плеер) поверх Навигатора на втором экране.",
+                    reason = "Обязателен: закрепляет левую панель VW (часы, плеер) поверх 2ГИС на втором экране.",
                     relevance = RequirementRelevance.REQUIRED,
                     roleBadge = "Обязательно"
                 ),
@@ -267,7 +267,7 @@ object ConnectionModeRequirements {
                 PermissionRequirementSpec(
                     key = AppPermissionKey.FINE_LOCATION,
                     title = "Геолокация (ACCESS_FINE_LOCATION)",
-                    reason = "Навигатор и 2ГИС используют собственные права GPS.",
+                    reason = "Приложение 2ГИС использует собственные права GPS.",
                     relevance = RequirementRelevance.NOT_NEEDED,
                     roleBadge = "Не требуется"
                 )
