@@ -167,7 +167,6 @@ import com.example.ui.theme.MyApplicationTheme
 import com.example.ui.theme.ThemeMode
 import com.example.ui.theme.ThemePreferences
 import com.example.ui.theme.formatDimensionsWithThousands
-import com.example.ui.theme.formatNumberWithMutedZeros
 import com.example.ui.theme.formatThousands
 import com.example.ui.theme.resolveIsDarkTheme
 import com.example.ui.theme.tabular
@@ -3782,15 +3781,12 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
                                 color = colorScheme.onSurface
                             )
                             Text(
-                                text = formatNumberWithMutedZeros(
-                                    text = if (uiLayoutConfig.pinAppsWindowInCarLife) {
-                                        "Вкл — панель приложений закреплена слева, окно CarLife вписано в (${formatDimensionsWithThousands(activePreviewRect.width, activePreviewRect.height)}) без обрезания"
-                                    } else {
-                                        "Выкл — панель скрывается при открытии контента, область расширяется до (${formatDimensionsWithThousands(activePreviewRect.width, activePreviewRect.height)})"
-                                    },
-                                    normalColor = colorScheme.onSurfaceVariant,
-                                    mutedZeroColor = vw.textMuted
-                                ),
+                                text = if (uiLayoutConfig.pinAppsWindowInCarLife) {
+                                    "Вкл — панель приложений закреплена слева, окно CarLife вписано в (${formatDimensionsWithThousands(activePreviewRect.width, activePreviewRect.height)}) без обрезания"
+                                } else {
+                                    "Выкл — панель скрывается при открытии контента, область расширяется до (${formatDimensionsWithThousands(activePreviewRect.width, activePreviewRect.height)})"
+                                },
+                                color = colorScheme.onSurfaceVariant,
                                 style = MaterialTheme.typography.labelSmall.tabular()
                             )
                         }
@@ -4669,19 +4665,13 @@ private fun MetricPill(
         )
         Spacer(modifier = Modifier.height(2.dp))
         Text(
-            text = formatNumberWithMutedZeros(
-                text = value,
-                normalColor = colorScheme.onSurface,
-                mutedZeroColor = vw.textMuted
-            ),
+            text = value,
+            color = colorScheme.onSurface,
             style = MaterialTheme.typography.titleMedium.tabular()
         )
         Text(
-            text = formatNumberWithMutedZeros(
-                text = subValue,
-                normalColor = vw.accentBlue,
-                mutedZeroColor = vw.textMuted
-            ),
+            text = subValue,
+            color = vw.accentBlue,
             style = MaterialTheme.typography.labelSmall.tabular()
         )
     }
@@ -4751,11 +4741,8 @@ private fun ChannelMultiplexerGrid(
                                 color = colorScheme.onSurface
                             )
                             Text(
-                                text = formatNumberWithMutedZeros(
-                                    text = "${formatThousands(count)} пакетов",
-                                    normalColor = if (count > 0) badgeColor else colorScheme.onSurfaceVariant,
-                                    mutedZeroColor = vw.textMuted
-                                ),
+                                text = "${formatThousands(count)} пакетов",
+                                color = if (count > 0) badgeColor else colorScheme.onSurfaceVariant,
                                 style = MaterialTheme.typography.labelSmall.tabular()
                             )
                         }

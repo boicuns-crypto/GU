@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -963,9 +964,10 @@ fun CarLifeAppLauncherScreen(
         ) {
             val density = androidx.compose.ui.platform.LocalDensity.current
             val isWideScreen = maxWidth >= 560.dp
-            val maxWidthPx = with(density) { maxWidth.roundToPx() }.coerceAtLeast(1)
-            val leftPanelWidthPx = computeVwLeftPanelWidthPx(maxWidthPx)
-            val targetLeftWidthDp = with(density) { leftPanelWidthPx.toDp() }
+            val targetLeftWidthDp = resolveCockpitLeftPanelWidthDp(
+                maxWidthDp = maxWidth.value,
+                density = density.density
+            ).dp
             val animatedLeftWidth by animateDpAsState(
                 targetValue = if (showAppsSidebar) targetLeftWidthDp else 0.dp,
                 animationSpec = tween(durationMillis = 200),
@@ -1038,9 +1040,10 @@ fun CarLifeAppLauncherScreen(
                                 )
                             }
 
-                            if (isSplitScreenVisible && activeSplitPair != null) {
+                            val currentWidePair = activeSplitPair
+                            if (isSplitScreenVisible && currentWidePair != null) {
                                 SplitScreenWorkspacePane(
-                                    pair = activeSplitPair!!,
+                                    pair = currentWidePair,
                                     mediaState = mediaState,
                                     installedApps = apps,
                                     isShizukuMode = isShizukuMode,
@@ -1051,22 +1054,24 @@ fun CarLifeAppLauncherScreen(
                                     onPreviousTrack = onPreviousTrack,
                                     onRequestNotificationAccess = onRequestNotificationAccess,
                                     onToggleRatio = {
-                                        val nextFrac = if (activeSplitPair!!.primaryFraction > 0.54f) 0.50f else 0.60f
+                                        val livePair = CockpitUiStateController.activeSplitPair.value ?: currentWidePair
+                                        val nextFrac = if (livePair.primaryFraction > 0.54f) 0.50f else 0.60f
                                         SplitScreenPairPreferences.updatePairFraction(
                                             context = context,
-                                            pairId = activeSplitPair!!.id,
+                                            pairId = livePair.id,
                                             fraction = nextFrac
                                         )
                                         CockpitUiStateController.updateActiveSplitPair(
-                                            activeSplitPair!!.copy(primaryFraction = nextFrac)
+                                            livePair.copy(primaryFraction = nextFrac)
                                         )
                                     },
                                     onSwapSides = {
-                                        val swapped = activeSplitPair!!.copy(
-                                            primaryPackage = activeSplitPair!!.secondaryPackage,
-                                            primaryLabel = activeSplitPair!!.secondaryLabel,
-                                            secondaryPackage = activeSplitPair!!.primaryPackage,
-                                            secondaryLabel = activeSplitPair!!.primaryLabel
+                                        val livePair = CockpitUiStateController.activeSplitPair.value ?: currentWidePair
+                                        val swapped = livePair.copy(
+                                            primaryPackage = livePair.secondaryPackage,
+                                            primaryLabel = livePair.secondaryLabel,
+                                            secondaryPackage = livePair.primaryPackage,
+                                            secondaryLabel = livePair.primaryLabel
                                         )
                                         CockpitUiStateController.updateActiveSplitPair(swapped)
                                     },
@@ -1166,9 +1171,10 @@ fun CarLifeAppLauncherScreen(
                                 )
                             }
 
-                            if (isSplitScreenVisible && activeSplitPair != null) {
+                            val currentCompactPair = activeSplitPair
+                            if (isSplitScreenVisible && currentCompactPair != null) {
                                 SplitScreenWorkspacePane(
-                                    pair = activeSplitPair!!,
+                                    pair = currentCompactPair,
                                     mediaState = mediaState,
                                     installedApps = apps,
                                     isShizukuMode = isShizukuMode,
@@ -1179,22 +1185,24 @@ fun CarLifeAppLauncherScreen(
                                     onPreviousTrack = onPreviousTrack,
                                     onRequestNotificationAccess = onRequestNotificationAccess,
                                     onToggleRatio = {
-                                        val nextFrac = if (activeSplitPair!!.primaryFraction > 0.54f) 0.50f else 0.60f
+                                        val livePair = CockpitUiStateController.activeSplitPair.value ?: currentCompactPair
+                                        val nextFrac = if (livePair.primaryFraction > 0.54f) 0.50f else 0.60f
                                         SplitScreenPairPreferences.updatePairFraction(
                                             context = context,
-                                            pairId = activeSplitPair!!.id,
+                                            pairId = livePair.id,
                                             fraction = nextFrac
                                         )
                                         CockpitUiStateController.updateActiveSplitPair(
-                                            activeSplitPair!!.copy(primaryFraction = nextFrac)
+                                            livePair.copy(primaryFraction = nextFrac)
                                         )
                                     },
                                     onSwapSides = {
-                                        val swapped = activeSplitPair!!.copy(
-                                            primaryPackage = activeSplitPair!!.secondaryPackage,
-                                            primaryLabel = activeSplitPair!!.secondaryLabel,
-                                            secondaryPackage = activeSplitPair!!.primaryPackage,
-                                            secondaryLabel = activeSplitPair!!.primaryLabel
+                                        val livePair = CockpitUiStateController.activeSplitPair.value ?: currentCompactPair
+                                        val swapped = livePair.copy(
+                                            primaryPackage = livePair.secondaryPackage,
+                                            primaryLabel = livePair.secondaryLabel,
+                                            secondaryPackage = livePair.primaryPackage,
+                                            secondaryLabel = livePair.primaryLabel
                                         )
                                         CockpitUiStateController.updateActiveSplitPair(swapped)
                                     },
@@ -1802,14 +1810,20 @@ private fun SplitScreenWorkspacePane(
                     OutlinedButton(
                         onClick = onToggleRatio,
                         shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.testTag("split_toggle_ratio_btn")
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .heightIn(min = 38.dp)
+                            .testTag("split_toggle_ratio_btn")
                     ) {
                         Text(ratioLabel, style = MaterialTheme.typography.labelSmall)
                     }
                     OutlinedButton(
                         onClick = onSwapSides,
                         shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.testTag("split_swap_sides_btn")
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .heightIn(min = 38.dp)
+                            .testTag("split_swap_sides_btn")
                     ) {
                         Text("⇄", style = MaterialTheme.typography.labelSmall)
                     }

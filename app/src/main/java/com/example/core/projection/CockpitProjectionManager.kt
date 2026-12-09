@@ -1183,24 +1183,27 @@ class CockpitProjectionManager(
                             virtualDisplayWidth != safeWidth ||
                                 virtualDisplayHeight != safeHeight ||
                                 virtualDisplayDpi != effectiveDpi
-                        runCatching {
-                            if (dimensionsChanged) {
-                                vDisplay!!.resize(safeWidth, safeHeight, effectiveDpi)
-                                virtualDisplayWidth = safeWidth
-                                virtualDisplayHeight = safeHeight
-                                virtualDisplayDpi = effectiveDpi
+                        val activeDisplay = vDisplay
+                        if (activeDisplay != null) {
+                            runCatching {
+                                if (dimensionsChanged) {
+                                    activeDisplay.resize(safeWidth, safeHeight, effectiveDpi)
+                                    virtualDisplayWidth = safeWidth
+                                    virtualDisplayHeight = safeHeight
+                                    virtualDisplayDpi = effectiveDpi
+                                }
+                                activeDisplay.surface = virtualDisplayTargetSurface
+                            }.onFailure { e ->
+                                Log.w(TAG, "VirtualDisplay resize/setSurface failed (${e.message}), recreating cleanly")
+                                runCatching { vDisplay?.release() }
+                                vDisplay = null
+                                virtualDisplayWidth = 0
+                                virtualDisplayHeight = 0
+                                virtualDisplayDpi = 0
+                                virtualDisplayIsMirrorOnly = false
+                                virtualDisplayFlags = 0
+                                usedMediaProjection = false
                             }
-                            vDisplay!!.surface = virtualDisplayTargetSurface
-                        }.onFailure { e ->
-                            Log.w(TAG, "VirtualDisplay resize/setSurface failed (${e.message}), recreating cleanly")
-                            runCatching { vDisplay?.release() }
-                            vDisplay = null
-                            virtualDisplayWidth = 0
-                            virtualDisplayHeight = 0
-                            virtualDisplayDpi = 0
-                            virtualDisplayIsMirrorOnly = false
-                            virtualDisplayFlags = 0
-                            usedMediaProjection = false
                         }
                     } else {
                         // Mirroring vs Presentation flags changed: release old VirtualDisplay cleanly.
@@ -1341,8 +1344,9 @@ class CockpitProjectionManager(
                     }
                 }
 
-                if (usedMediaProjection && vDisplay != null) {
-                    val createdDisplay = vDisplay!!.display
+                val currentVDisplay = vDisplay
+                if (usedMediaProjection && currentVDisplay != null) {
+                    val createdDisplay = currentVDisplay.display
                     awaitDisplayRegistered(createdDisplay.displayId)
 
                     // Strictly attach CockpitPresentation in COCKPIT / SHIZUKU_COCKPIT mode, and NEVER in MIRRORING mode
@@ -1491,8 +1495,9 @@ class CockpitProjectionManager(
                         targetAppMode = targetAppMode,
                         diagnosticError = mpErrorMessage
                     )
+                    val mpErr = mpErrorMessage
                     val mpStateLabel = if (MediaProjectionTokenStore.lastError.value != null ||
-                        (mpErrorMessage != null && !mpErrorMessage!!.startsWith("Токен MediaProjection отсутствует"))
+                        (mpErr != null && !mpErr.startsWith("Токен MediaProjection отсутствует"))
                     ) {
                         "Ошибка MediaProjection"
                     } else {

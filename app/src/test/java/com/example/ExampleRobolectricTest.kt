@@ -57,6 +57,7 @@ import com.example.feature.cockpit.InstalledAppInfo
 import com.example.feature.cockpit.MediaPlayerController
 import com.example.feature.cockpit.MediaState
 import com.example.feature.cockpit.VW_LEFT_PANEL_WIDTH_PX
+import com.example.feature.cockpit.resolveCockpitLeftPanelWidthDp
 import com.example.ui.guide.SetupGuideCatalog
 import com.example.ui.theme.ThemeMode
 import com.example.ui.theme.ThemePreferences
@@ -942,12 +943,12 @@ class ExampleRobolectricTest {
     assertEquals(Color(0xFF151C28), VwDarkColorScheme.surface)
     assertEquals(Color(0xFF1D2636), VwDarkColorScheme.surfaceVariant)
     assertEquals(Color(0xFF273347), VwDarkColorScheme.outline)
-    assertEquals(Color(0xFF00A3FF), VwDarkColorScheme.primary)
-    assertEquals(Color(0xFF041322), VwDarkColorScheme.onPrimary)
+    assertEquals(Color(0xFF007CE0), VwDarkColorScheme.primary)
+    assertEquals(Color(0xFFFFFFFF), VwDarkColorScheme.onPrimary)
     assertEquals(Color(0xFFE53935), VwDarkColorScheme.error)
     assertEquals(Color(0xFFF2F6FA), VwDarkColorScheme.onBackground)
     assertEquals(Color(0xFFF2F6FA), VwDarkColorScheme.onSurface)
-    assertEquals(Color(0xFF8C9BB0), VwDarkColorScheme.onSurfaceVariant)
+    assertEquals(Color(0xFFAAB8CC), VwDarkColorScheme.onSurfaceVariant)
 
     // VW Silver Day (Light)
     assertEquals(Color(0xFFF1F4F8), VwLightColorScheme.background)
@@ -2899,6 +2900,37 @@ class ExampleRobolectricTest {
       BridgeTelemetryBus.setApplyResolutionOnCableConnect(false, context)
       BridgeTelemetryBus.setVideoResolutionPreference(isAuto = true, context = context)
     }
+  }
+
+  @Test
+  fun `resolveCockpitLeftPanelWidthDp prevents crushed sidebar on high-DPI phones and keeps exact HU pixels`() {
+    // High-DPI smartphone (e.g. Galaxy S26 Ultra landscape ~880 dp at 3.25x density): never crushed below 212 dp
+    val phoneWidthDp = resolveCockpitLeftPanelWidthDp(maxWidthDp = 880f, density = 3.25f)
+    assertTrue("Expected phone left panel in 212..250.dp, got $phoneWidthDp", phoneWidthDp in 212f..250f)
+
+    // Narrow tablet/phone split window (600 dp at 3.0x): clamped cleanly to >= 212 dp
+    val compactPhoneWidthDp = resolveCockpitLeftPanelWidthDp(maxWidthDp = 600f, density = 3.0f)
+    assertEquals(212f, compactPhoneWidthDp, 0.01f)
+
+    // Head Unit 1280x720 at 160 dpi (1.0x) -> exact 250 dp (= 250 px)
+    assertEquals(250f, resolveCockpitLeftPanelWidthDp(maxWidthDp = 1280f, density = 1.0f), 0.01f)
+
+    // Head Unit 1280x720 at 200 dpi (1.25x, maxWidth = 1024 dp) -> 200 dp (= 250 px)
+    assertEquals(200f, resolveCockpitLeftPanelWidthDp(maxWidthDp = 1024f, density = 1.25f), 0.01f)
+  }
+
+  @Test
+  fun `Embedded2GisMapsController isNetworkAvailable handles SecurityException without crashing`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val throwingContext = object : android.content.ContextWrapper(context) {
+      override fun getSystemService(name: String): Any? {
+        if (name == Context.CONNECTIVITY_SERVICE) {
+          throw SecurityException("Simulated missing ACCESS_NETWORK_STATE")
+        }
+        return super.getSystemService(name)
+      }
+    }
+    assertTrue(Embedded2GisMapsController.isNetworkAvailable(throwingContext))
   }
 }
 

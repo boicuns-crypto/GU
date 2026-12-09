@@ -56,7 +56,6 @@ import com.example.core.projection.ScreenKeepAlivePreferences
 import com.example.core.projection.ScreenKeepAliveState
 import com.example.core.shizuku.CarLifeShizukuManager
 import com.example.ui.theme.formatDimensionsWithThousands
-import com.example.ui.theme.formatNumberWithMutedZeros
 import com.example.ui.theme.formatThousands
 import com.example.ui.theme.tabular
 import com.example.ui.theme.vwColors
@@ -794,11 +793,8 @@ fun ScreenAndGeometrySettingsCard(
                     "без выреза камеры"
                 }
                 Text(
-                    text = formatNumberWithMutedZeros(
-                        text = "Полотно: $outText • Область: $areaText • $cutoutStateText",
-                        normalColor = colorScheme.onSurface,
-                        mutedZeroColor = vw.textMuted
-                    ),
+                    text = "Полотно: $outText • Область: $areaText • $cutoutStateText",
+                    color = colorScheme.onSurface,
                     style = MaterialTheme.typography.labelSmall.tabular(),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -845,15 +841,12 @@ fun ScreenAndGeometrySettingsCard(
                 )
                 val formattedResolution = formatDimensionsWithThousands(configuredWidth, configuredHeight)
                 Text(
-                    text = formatNumberWithMutedZeros(
-                        text = if (isAutoHuResolution) {
-                            "Целевое разрешение потока: Авто (от ГУ) • $formattedResolution • $activeCockpitDpi dpi"
-                        } else {
-                            "Целевое разрешение потока: $formattedResolution • $activeCockpitDpi dpi"
-                        },
-                        normalColor = colorScheme.onSurfaceVariant,
-                        mutedZeroColor = vw.textMuted
-                    ),
+                    text = if (isAutoHuResolution) {
+                        "Целевое разрешение потока: Авто (от ГУ) • $formattedResolution • $activeCockpitDpi dpi"
+                    } else {
+                        "Целевое разрешение потока: $formattedResolution • $activeCockpitDpi dpi"
+                    },
+                    color = colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.labelMedium.tabular()
                 )
 
@@ -979,11 +972,8 @@ private fun ResolutionPresetChip(
             modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp)
         ) {
             Text(
-                text = formatNumberWithMutedZeros(
-                    text = label,
-                    normalColor = if (selected) colorScheme.onPrimary else colorScheme.onSurface,
-                    mutedZeroColor = if (selected) colorScheme.onPrimary.copy(alpha = 0.78f) else vw.textMuted
-                ),
+                text = label,
+                color = if (selected) colorScheme.onPrimary else colorScheme.onSurface,
                 style = MaterialTheme.typography.labelSmall.tabular().copy(
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
                 ),

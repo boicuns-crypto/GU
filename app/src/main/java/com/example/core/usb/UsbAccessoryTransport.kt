@@ -753,11 +753,11 @@ internal class CarLifeUsbWriteQueue(
     @Throws(InterruptedException::class)
     fun take(): CarLifeFrame {
         lock.withLock {
-            while (priorityQueue.isEmpty() && videoQueue.isEmpty()) {
+            while (true) {
+                priorityQueue.poll()?.let { return it }
+                videoQueue.poll()?.let { return it.frame }
                 notEmpty.await()
             }
-            priorityQueue.poll()?.let { return it }
-            return videoQueue.poll()!!.frame
         }
     }
 

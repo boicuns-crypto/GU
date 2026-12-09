@@ -83,6 +83,24 @@ fun computeVwLeftPanelWidthPx(displayWidthPx: Int): Int = when {
 }
 
 /**
+ * Resolves the VW MIB3 Left Panel width in DP:
+ * - On Head Unit displays (`density <= 1.5f`, i.e. 160–200 dpi), converts the exact pixel contract
+ *   from [computeVwLeftPanelWidthPx] (`250 px` on `1280×720`) so Shizuku freeform bounds match pixel-for-pixel.
+ * - On high-DPI phone displays (`density > 1.5f`, e.g. 3.0–3.5x), computes a responsive DP width
+ *   (`212..250 dp`) so the left sidebar is never crushed to ~70–85 dp.
+ */
+fun resolveCockpitLeftPanelWidthDp(maxWidthDp: Float, density: Float): Float {
+    val safeDensity = density.coerceAtLeast(1f)
+    val safeMaxWidthDp = maxWidthDp.coerceAtLeast(320f)
+    return if (safeDensity <= 1.5f) {
+        val widthPx = (safeMaxWidthDp * safeDensity).toInt().coerceAtLeast(1)
+        computeVwLeftPanelWidthPx(widthPx) / safeDensity
+    } else {
+        (safeMaxWidthDp * 0.28f).coerceIn(212f, 250f)
+    }
+}
+
+/**
  * Permanent Volkswagen MIB3 Left Sidebar (`250.dp` wide out of `1280.dp`) shared across:
  * 1. Standard Cockpit mode (`Presentation`, right pane switches between 4×3 Grid and Yandex Maps WebView).
  * 2. Cockpit + Shizuku mode (rendered inside `Presentation` on Launcher Grid AND inside
@@ -173,12 +191,18 @@ fun VwCockpitLeftPanel(
                         Text(
                             text = currentTime,
                             style = MaterialTheme.typography.displaySmall.copy(
-                                fontSize = clockSize,
+                                fontSize = if (isNarrowPanel && !isCompactHeight) 28.sp else clockSize,
                                 fontWeight = FontWeight.SemiBold,
                                 fontFeatureSettings = "tnum"
                             ),
                             color = colorScheme.onSurface,
-                            modifier = Modifier.testTag("dock_clock_text")
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Clip,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 6.dp)
+                                .testTag("dock_clock_text")
                         )
 
                         IconButton(

@@ -280,9 +280,21 @@ object MediaPlayerController {
             ?: metadata?.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)
             ?: friendlyPlayerName(controller.packageName)
         val duration = metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION)?.takeIf { it > 0L } ?: 0L
-        val art = metadata?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+        val rawArt = metadata?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
             ?: metadata?.getBitmap(MediaMetadata.METADATA_KEY_ART)
             ?: metadata?.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
+        val art = rawArt?.takeIf { !it.isRecycled }?.let { bmp ->
+            runCatching {
+                val targetCfg = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+                    bmp.config == Bitmap.Config.HARDWARE
+                ) {
+                    Bitmap.Config.ARGB_8888
+                } else {
+                    bmp.config ?: Bitmap.Config.ARGB_8888
+                }
+                bmp.copy(targetCfg, false)
+            }.getOrNull()
+        }
 
         val pkg = controller.packageName.orEmpty()
         val playing = pb?.state == PlaybackState.STATE_PLAYING

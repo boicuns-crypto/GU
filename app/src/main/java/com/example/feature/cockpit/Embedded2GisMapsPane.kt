@@ -7,6 +7,7 @@ import android.net.NetworkCapabilities
 import android.net.http.SslError
 import android.os.Build
 import android.view.View
+import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
 import android.webkit.RenderProcessGoneDetail
@@ -18,6 +19,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -81,75 +83,88 @@ class Embedded2GisMapsController {
         }
     }
 
-    fun canGoBack(): Boolean = webViewRef?.get()?.canGoBack() == true
+    fun canGoBack(): Boolean =
+        runCatching { webViewRef?.get()?.canGoBack() == true }.getOrDefault(false)
 
     fun goBack(): Boolean {
         val wv = webViewRef?.get() ?: return false
-        return if (wv.canGoBack()) {
-            wv.goBack()
-            true
-        } else {
-            false
-        }
+        return runCatching {
+            if (wv.canGoBack()) {
+                wv.goBack()
+                true
+            } else {
+                false
+            }
+        }.getOrDefault(false)
     }
 
     fun reload(url: String? = null) {
         val wv = webViewRef?.get() ?: return
-        if (!url.isNullOrBlank()) {
-            wv.loadUrl(url)
-        } else {
-            wv.reload()
+        runCatching {
+            if (!url.isNullOrBlank()) {
+                wv.loadUrl(url)
+            } else {
+                wv.reload()
+            }
         }
     }
 
     fun zoomIn() {
         val wv = webViewRef?.get() ?: return
-        wv.evaluateJavascript(
-            """
-            (function() {
-              var btn = document.querySelector('[aria-label*="Приблизить"], [title*="Приблизить"], [class*="zoom"][aria-label*="+"]');
-              if (btn) { btn.click(); return true; }
-              return false;
-            })();
-            """.trimIndent()
-        ) { result ->
-            if (result != "true") {
-                wv.zoomIn()
+        runCatching {
+            wv.evaluateJavascript(
+                """
+                (function() {
+                  var btn = document.querySelector('[aria-label*="Приблизить"], [title*="Приблизить"], [class*="zoom"][aria-label*="+"]');
+                  if (btn) { btn.click(); return true; }
+                  return false;
+                })();
+                """.trimIndent()
+            ) { result ->
+                if (result != "true") {
+                    runCatching { wv.zoomIn() }
+                }
             }
         }
     }
 
     fun zoomOut() {
         val wv = webViewRef?.get() ?: return
-        wv.evaluateJavascript(
-            """
-            (function() {
-              var btn = document.querySelector('[aria-label*="Отдалить"], [title*="Отдалить"], [class*="zoom"][aria-label*="-"]');
-              if (btn) { btn.click(); return true; }
-              return false;
-            })();
-            """.trimIndent()
-        ) { result ->
-            if (result != "true") {
-                wv.zoomOut()
+        runCatching {
+            wv.evaluateJavascript(
+                """
+                (function() {
+                  var btn = document.querySelector('[aria-label*="Отдалить"], [title*="Отдалить"], [class*="zoom"][aria-label*="-"]');
+                  if (btn) { btn.click(); return true; }
+                  return false;
+                })();
+                """.trimIndent()
+            ) { result ->
+                if (result != "true") {
+                    runCatching { wv.zoomOut() }
+                }
             }
         }
     }
 
     fun recenterAndShowTraffic() {
         val wv = webViewRef?.get() ?: return
-        wv.evaluateJavascript(
-            """
-            (function() {
-              var locBtn = document.querySelector('[aria-label*="Моё местоположение"], [aria-label*="Геолокация"], [class*="geolocation"]');
-              if (locBtn) { locBtn.click(); return true; }
-              return false;
-            })();
-            """.trimIndent()
-        ) { clicked ->
-            val currentUrl = wv.url.orEmpty()
-            if (clicked != "true" || !currentUrl.contains("2gis")) {
-                wv.loadUrl(DGIS_MAIN_URL)
+        runCatching {
+            wv.evaluateJavascript(
+                """
+                (function() {
+                  var locBtn = document.querySelector('[aria-label*="Моё местоположение"], [aria-label*="Геолокация"], [class*="geolocation"]');
+                  if (locBtn) { locBtn.click(); return true; }
+                  return false;
+                })();
+                """.trimIndent()
+            ) { clicked ->
+                runCatching {
+                    val currentUrl = wv.url.orEmpty()
+                    if (clicked != "true" || !currentUrl.contains("2gis")) {
+                        wv.loadUrl(DGIS_MAIN_URL)
+                    }
+                }
             }
         }
     }
@@ -177,12 +192,14 @@ class Embedded2GisMapsController {
         }
 
         fun isNetworkAvailable(context: Context): Boolean {
-            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-                ?: return true
-            val network = cm.activeNetwork ?: return false
-            val caps = cm.getNetworkCapabilities(network) ?: return false
-            return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            return runCatching {
+                val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                    ?: return@runCatching true
+                val network = cm.activeNetwork ?: return@runCatching false
+                val caps = cm.getNetworkCapabilities(network) ?: return@runCatching false
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            }.getOrDefault(true)
         }
 
         /**
@@ -341,185 +358,219 @@ fun Embedded2GisMapsPane(
                         .fillMaxSize()
                         .testTag("dgis_maps_webview"),
                     factory = { ctx ->
-                        WebView(ctx).apply {
-                            setLayerType(
-                                if (useSoftwareLayerFallback) View.LAYER_TYPE_SOFTWARE else View.LAYER_TYPE_NONE,
-                                null
+                        val host = FrameLayout(ctx).apply {
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
                             )
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                                runCatching {
-                                    setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
-                                }
-                            }
+                        }
+                        val createdWebView = runCatching {
+                            WebView(ctx)
+                        }.recoverCatching {
+                            WebView(ctx.applicationContext ?: ctx)
+                        }.onFailure { err ->
+                            isPageLoading = false
+                            loadErrorMessage = "WebView недоступен (${err.javaClass.simpleName}): ${err.message ?: "проверьте System WebView"}"
+                        }.getOrNull()
 
+                        if (createdWebView != null) {
                             runCatching {
-                                val cm = CookieManager.getInstance()
-                                cm.setAcceptCookie(true)
-                                cm.setAcceptThirdPartyCookies(this, true)
-                            }
-
-                            settings.apply {
-                                javaScriptEnabled = true
-                                domStorageEnabled = true
-                                databaseEnabled = true
-                                setGeolocationEnabled(true)
-                                useWideViewPort = true
-                                loadWithOverviewMode = true
-                                builtInZoomControls = false
-                                displayZoomControls = false
-                                setSupportZoom(true)
-                                javaScriptCanOpenWindowsAutomatically = false
-                                allowFileAccess = false
-                                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                                cacheMode = WebSettings.LOAD_DEFAULT
-                                mediaPlaybackRequiresUserGesture = false
-                                userAgentString = Embedded2GisMapsController.normalizeUserAgent(userAgentString)
-                            }
-
-                            webViewClient = object : WebViewClient() {
-                                override fun shouldOverrideUrlLoading(
-                                    view: WebView?,
-                                    request: WebResourceRequest?
-                                ): Boolean {
-                                    val scheme = request?.url?.scheme?.lowercase().orEmpty()
-                                    if (scheme != "http" && scheme != "https") {
-                                        return true
-                                    }
-                                    return false
-                                }
-
-                                override fun onPageStarted(
-                                    view: WebView?,
-                                    url: String?,
-                                    favicon: android.graphics.Bitmap?
-                                ) {
-                                    isPageLoading = true
-                                    loadErrorMessage = null
-                                }
-
-                                override fun onPageFinished(view: WebView?, url: String?) {
-                                    val title = view?.title
-                                    if (!attemptedComFallback &&
-                                        Embedded2GisMapsController.isBlockedOrErrorPage(url, title)
-                                    ) {
-                                        switchToComFallback()
-                                        return
-                                    }
-                                    isPageLoading = false
-                                    loadProgress = 100
-                                    view?.evaluateJavascript(
-                                        Embedded2GisMapsController.HIDE_SMART_BANNER_JS,
+                                createdWebView.apply {
+                                    layoutParams = FrameLayout.LayoutParams(
+                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                        ViewGroup.LayoutParams.MATCH_PARENT
+                                    )
+                                    setLayerType(
+                                        if (useSoftwareLayerFallback) View.LAYER_TYPE_SOFTWARE else View.LAYER_TYPE_NONE,
                                         null
                                     )
-                                }
-
-                                override fun onReceivedError(
-                                    view: WebView?,
-                                    request: WebResourceRequest?,
-                                    error: WebResourceError?
-                                ) {
-                                    if (request?.isForMainFrame != true) return
-                                    val desc = error?.description?.toString().orEmpty()
-                                    if (!attemptedComFallback && activeUrl != Embedded2GisMapsController.DGIS_ALT_URL) {
-                                        view?.post { switchToComFallback() }
-                                        return
-                                    }
-                                    isPageLoading = false
-                                    loadErrorMessage = if (!Embedded2GisMapsController.isNetworkAvailable(ctx)) {
-                                        "Нет интернет-соединения на смартфоне для загрузки 2ГИС."
-                                    } else if (desc.isNotBlank()) {
-                                        "Не удалось загрузить 2ГИС: $desc"
-                                    } else {
-                                        "Не удалось загрузить 2ГИС. Проверьте доступ к интернету."
-                                    }
-                                }
-
-                                override fun onReceivedHttpError(
-                                    view: WebView?,
-                                    request: WebResourceRequest?,
-                                    errorResponse: WebResourceResponse?
-                                ) {
-                                    if (request?.isForMainFrame != true) return
-                                    val code = errorResponse?.statusCode ?: 0
-                                    if (code >= 400) {
-                                        if (!attemptedComFallback && activeUrl != Embedded2GisMapsController.DGIS_ALT_URL) {
-                                            view?.post { switchToComFallback() }
-                                            return
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                        runCatching {
+                                            setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
                                         }
-                                        isPageLoading = false
-                                        loadErrorMessage = "Сервер 2ГИС ответил с ошибкой HTTP $code"
                                     }
-                                }
 
-                                override fun onReceivedSslError(
-                                    view: WebView?,
-                                    handler: SslErrorHandler?,
-                                    error: SslError?
-                                ) {
-                                    handler?.cancel()
-                                    isPageLoading = false
-                                    loadErrorMessage = "Ошибка защищённого соединения SSL при открытии 2ГИС"
-                                }
+                                    runCatching {
+                                        val cm = CookieManager.getInstance()
+                                        cm.setAcceptCookie(true)
+                                        cm.setAcceptThirdPartyCookies(this, true)
+                                    }
 
-                                override fun onRenderProcessGone(
-                                    view: WebView?,
-                                    detail: RenderProcessGoneDetail?
-                                ): Boolean {
-                                    view?.let {
-                                        controller.detach(it)
-                                        runCatching { it.destroy() }
+                                    settings.apply {
+                                        javaScriptEnabled = true
+                                        domStorageEnabled = true
+                                        databaseEnabled = true
+                                        setGeolocationEnabled(true)
+                                        useWideViewPort = true
+                                        loadWithOverviewMode = true
+                                        builtInZoomControls = false
+                                        displayZoomControls = false
+                                        setSupportZoom(true)
+                                        javaScriptCanOpenWindowsAutomatically = false
+                                        allowFileAccess = false
+                                        mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                                        cacheMode = WebSettings.LOAD_DEFAULT
+                                        mediaPlaybackRequiresUserGesture = false
+                                        userAgentString = Embedded2GisMapsController.normalizeUserAgent(userAgentString)
                                     }
-                                    if (webViewHolder === view) {
-                                        webViewHolder = null
+
+                                    webViewClient = object : WebViewClient() {
+                                        override fun shouldOverrideUrlLoading(
+                                            view: WebView?,
+                                            request: WebResourceRequest?
+                                        ): Boolean {
+                                            val scheme = request?.url?.scheme?.lowercase().orEmpty()
+                                            if (scheme != "http" && scheme != "https") {
+                                                return true
+                                            }
+                                            return false
+                                        }
+
+                                        override fun onPageStarted(
+                                            view: WebView?,
+                                            url: String?,
+                                            favicon: android.graphics.Bitmap?
+                                        ) {
+                                            isPageLoading = true
+                                            loadErrorMessage = null
+                                        }
+
+                                        override fun onPageFinished(view: WebView?, url: String?) {
+                                            val title = view?.title
+                                            if (!attemptedComFallback &&
+                                                Embedded2GisMapsController.isBlockedOrErrorPage(url, title)
+                                            ) {
+                                                switchToComFallback()
+                                                return
+                                            }
+                                            isPageLoading = false
+                                            loadProgress = 100
+                                            runCatching {
+                                                view?.evaluateJavascript(
+                                                    Embedded2GisMapsController.HIDE_SMART_BANNER_JS,
+                                                    null
+                                                )
+                                            }
+                                        }
+
+                                        override fun onReceivedError(
+                                            view: WebView?,
+                                            request: WebResourceRequest?,
+                                            error: WebResourceError?
+                                        ) {
+                                            if (request?.isForMainFrame != true) return
+                                            val desc = error?.description?.toString().orEmpty()
+                                            if (!attemptedComFallback && activeUrl != Embedded2GisMapsController.DGIS_ALT_URL) {
+                                                view?.post { switchToComFallback() }
+                                                return
+                                            }
+                                            isPageLoading = false
+                                            loadErrorMessage = if (!Embedded2GisMapsController.isNetworkAvailable(ctx)) {
+                                                "Нет интернет-соединения на смартфоне для загрузки 2ГИС."
+                                            } else if (desc.isNotBlank()) {
+                                                "Не удалось загрузить 2ГИС: $desc"
+                                            } else {
+                                                "Не удалось загрузить 2ГИС. Проверьте доступ к интернету."
+                                            }
+                                        }
+
+                                        override fun onReceivedHttpError(
+                                            view: WebView?,
+                                            request: WebResourceRequest?,
+                                            errorResponse: WebResourceResponse?
+                                        ) {
+                                            if (request?.isForMainFrame != true) return
+                                            val code = errorResponse?.statusCode ?: 0
+                                            if (code >= 400) {
+                                                if (!attemptedComFallback && activeUrl != Embedded2GisMapsController.DGIS_ALT_URL) {
+                                                    view?.post { switchToComFallback() }
+                                                    return
+                                                }
+                                                isPageLoading = false
+                                                loadErrorMessage = "Сервер 2ГИС ответил с ошибкой HTTP $code"
+                                            }
+                                        }
+
+                                        override fun onReceivedSslError(
+                                            view: WebView?,
+                                            handler: SslErrorHandler?,
+                                            error: SslError?
+                                        ) {
+                                            handler?.cancel()
+                                            isPageLoading = false
+                                            loadErrorMessage = "Ошибка защищённого соединения SSL при открытии 2ГИС"
+                                        }
+
+                                        override fun onRenderProcessGone(
+                                            view: WebView?,
+                                            detail: RenderProcessGoneDetail?
+                                        ): Boolean {
+                                            view?.let {
+                                                controller.detach(it)
+                                                runCatching { (it.parent as? ViewGroup)?.removeView(it) }
+                                                runCatching { it.destroy() }
+                                            }
+                                            if (webViewHolder === view) {
+                                                webViewHolder = null
+                                            }
+                                            if (renderRecreateEpoch < 2) {
+                                                useSoftwareLayerFallback = true
+                                                isPageLoading = true
+                                                loadErrorMessage = null
+                                                renderRecreateEpoch++
+                                            } else {
+                                                isPageLoading = false
+                                                loadErrorMessage = "Рендер 2ГИС был остановлен системой. Нажмите «Обновить»."
+                                            }
+                                            return true
+                                        }
                                     }
-                                    if (renderRecreateEpoch < 2) {
-                                        useSoftwareLayerFallback = true
-                                        isPageLoading = true
-                                        loadErrorMessage = null
-                                        renderRecreateEpoch++
+
+                                    webChromeClient = object : WebChromeClient() {
+                                        override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                            loadProgress = newProgress.coerceIn(0, 100)
+                                            if (newProgress >= 95 && loadErrorMessage == null) {
+                                                isPageLoading = false
+                                            }
+                                        }
+
+                                        override fun onGeolocationPermissionsShowPrompt(
+                                            origin: String?,
+                                            callback: GeolocationPermissions.Callback?
+                                        ) {
+                                            val allow = Embedded2GisMapsController.isTrusted2GisOrigin(origin)
+                                            callback?.invoke(origin, allow, false)
+                                        }
+                                    }
+
+                                    visibility = if (isVisible) View.VISIBLE else View.INVISIBLE
+                                    if (Embedded2GisMapsController.isNetworkAvailable(ctx)) {
+                                        loadUrl(activeUrl)
                                     } else {
                                         isPageLoading = false
-                                        loadErrorMessage = "Рендер 2ГИС был остановлен системой. Нажмите «Обновить»."
+                                        loadErrorMessage = "Нет интернет-соединения на смартфоне для загрузки 2ГИС."
                                     }
-                                    return true
+                                    controller.attach(this)
+                                    webViewHolder = this
+                                    host.addView(this)
                                 }
-                            }
-
-                            webChromeClient = object : WebChromeClient() {
-                                override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                                    loadProgress = newProgress.coerceIn(0, 100)
-                                    if (newProgress >= 95 && loadErrorMessage == null) {
-                                        isPageLoading = false
-                                    }
-                                }
-
-                                override fun onGeolocationPermissionsShowPrompt(
-                                    origin: String?,
-                                    callback: GeolocationPermissions.Callback?
-                                ) {
-                                    val allow = Embedded2GisMapsController.isTrusted2GisOrigin(origin)
-                                    callback?.invoke(origin, allow, false)
-                                }
-                            }
-
-                            visibility = if (isVisible) View.VISIBLE else View.INVISIBLE
-                            if (Embedded2GisMapsController.isNetworkAvailable(ctx)) {
-                                loadUrl(activeUrl)
-                            } else {
+                            }.onFailure { err ->
                                 isPageLoading = false
-                                loadErrorMessage = "Нет интернет-соединения на смартфоне для загрузки 2ГИС."
+                                loadErrorMessage = "Ошибка инициализации 2ГИС WebView: ${err.message ?: err.javaClass.simpleName}"
                             }
-                            controller.attach(this)
-                            webViewHolder = this
                         }
+                        host
                     },
-                    update = { wv ->
-                        val targetVis = if (isVisible) View.VISIBLE else View.INVISIBLE
-                        if (wv.visibility != targetVis) {
-                            wv.visibility = targetVis
-                        }
-                        if (isVisible) {
-                            wv.onResume()
+                    update = { host ->
+                        val wv = webViewHolder ?: (host.getChildAt(0) as? WebView)
+                        if (wv != null) {
+                            val targetVis = if (isVisible) View.VISIBLE else View.INVISIBLE
+                            if (wv.visibility != targetVis) {
+                                wv.visibility = targetVis
+                            }
+                            if (isVisible) {
+                                runCatching { wv.onResume() }
+                            }
                         }
                     }
                 )
