@@ -81,12 +81,48 @@ enum class MirrorFitMode(
 }
 
 /**
+ * Selectable map / navigation provider used by Cockpit «Карта» button,
+ * embedded Cockpit WebView, Shizuku car-mode launcher, and steering-wheel NAVI action.
+ */
+enum class CockpitMapProvider(
+    val id: String,
+    val label: String,
+    val shortLabel: String,
+    val webMainUrl: String,
+    val webAltUrl: String,
+    val packageNames: List<String>
+) {
+    DGIS(
+        id = "2gis",
+        label = "2ГИС",
+        shortLabel = "2ГИС",
+        webMainUrl = "https://2gis.ru/",
+        webAltUrl = "https://2gis.com/",
+        packageNames = listOf("ru.dublgis.dgismobile")
+    ),
+    YANDEX(
+        id = "yandex",
+        label = "Яндекс Карты",
+        shortLabel = "Яндекс",
+        webMainUrl = "https://yandex.ru/maps/",
+        webAltUrl = "https://yandex.com/maps/",
+        packageNames = listOf("ru.yandex.yandexmaps", "ru.yandex.yandexnavi")
+    );
+
+    companion object {
+        fun fromId(id: String?): CockpitMapProvider =
+            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: DGIS
+    }
+}
+
+/**
  * Reactive configuration for CarLife Cockpit & Phone workspace partitioning at base `1280×720`.
  */
 data class CarLifeUiLayoutConfig(
     val pinAppsWindowInCarLife: Boolean = true,
     val force16by9Format: Boolean = false,
     val mirrorDpiPreset: MirrorDpiPreset = MirrorDpiPreset.AUTO,
+    val cockpitMapProvider: CockpitMapProvider = CockpitMapProvider.DGIS,
     val baseWidthPx: Int = 1280,
     val baseHeightPx: Int = 720,
     val controlBarHeightDp: Int = CarLifeViewportCalculator.DEFAULT_CONTROL_BAR_HEIGHT_DP
@@ -110,6 +146,7 @@ object CarLifeUiLayoutPreferences {
     const val KEY_FORCE_16_BY_9_FORMAT = "force_16_by_9_format"
     const val KEY_EXPERIMENTAL_MIRROR_384_DPI = "experimental_mirror_384_dpi"
     const val KEY_MIRROR_DPI_PRESET = "mirror_dpi_preset"
+    const val KEY_COCKPIT_MAP_PROVIDER = "cockpit_map_provider"
 
     private val _config = MutableStateFlow(CarLifeUiLayoutConfig())
     val config: StateFlow<CarLifeUiLayoutConfig> = _config.asStateFlow()
@@ -125,10 +162,12 @@ object CarLifeUiLayoutPreferences {
         } else {
             MirrorDpiPreset.AUTO
         }
+        val mapProvider = CockpitMapProvider.fromId(prefs.getString(KEY_COCKPIT_MAP_PROVIDER, null))
         val loaded = CarLifeUiLayoutConfig(
             pinAppsWindowInCarLife = prefs.getBoolean(KEY_PIN_APPS_WINDOW_IN_CARLIFE, true),
             force16by9Format = prefs.getBoolean(KEY_FORCE_16_BY_9_FORMAT, false),
-            mirrorDpiPreset = preset
+            mirrorDpiPreset = preset,
+            cockpitMapProvider = mapProvider
         )
         _config.value = loaded
         return loaded
@@ -164,6 +203,18 @@ object CarLifeUiLayoutPreferences {
             prefs.edit()
                 .putString(KEY_MIRROR_DPI_PRESET, preset.id)
                 .putBoolean(KEY_EXPERIMENTAL_MIRROR_384_DPI, preset == MirrorDpiPreset.DPI_384)
+                .commit()
+        }
+        _config.value = updated
+        return updated
+    }
+
+    fun setCockpitMapProvider(context: Context?, provider: CockpitMapProvider): CarLifeUiLayoutConfig {
+        val updated = _config.value.copy(cockpitMapProvider = provider)
+        if (context != null) {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.edit()
+                .putString(KEY_COCKPIT_MAP_PROVIDER, provider.id)
                 .commit()
         }
         _config.value = updated

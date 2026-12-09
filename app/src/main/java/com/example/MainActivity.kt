@@ -139,6 +139,7 @@ import com.example.core.input.TouchSettingsPreferences
 import com.example.core.projection.AppMode
 import com.example.core.projection.CarLifeUiLayoutPreferences
 import com.example.core.projection.CarLifeViewportCalculator
+import com.example.core.projection.CockpitMapProvider
 import com.example.core.projection.MediaProjectionTokenStore
 import com.example.core.projection.ScreenKeepAliveManager
 import com.example.core.projection.CockpitProjectionManager
@@ -3804,6 +3805,84 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
                                 uncheckedTrackColor = colorScheme.surfaceVariant
                             )
                         )
+                    }
+
+                    // Переключатель карты для кокпита: 2ГИС | Яндекс Карты
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(colorScheme.background)
+                            .border(1.dp, colorScheme.outline, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "Карта в кокпите (кнопка «Карта»)",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Выбирает навигатор для кнопки «Карта» и встроенной карты: ${uiLayoutConfig.cockpitMapProvider.label}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colorScheme.onSurfaceVariant
+                                )
+                            }
+                            VwStatusBadge(
+                                label = uiLayoutConfig.cockpitMapProvider.shortLabel,
+                                tone = VwBadgeTone.WAITING
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(colorScheme.surfaceVariant)
+                                .border(1.dp, colorScheme.outline, RoundedCornerShape(10.dp))
+                                .padding(3.dp)
+                                .testTag("settings_map_provider_selector"),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            CockpitMapProvider.entries.forEach { provider ->
+                                val selected = uiLayoutConfig.cockpitMapProvider == provider
+                                Surface(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 42.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            CarLifeUiLayoutPreferences.setCockpitMapProvider(context, provider)
+                                            notifyServiceConfigChanged()
+                                        }
+                                        .testTag("settings_map_provider_${provider.id}"),
+                                    color = if (selected) colorScheme.primary else Color.Transparent,
+                                    shape = RoundedCornerShape(8.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = provider.label,
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                                            ),
+                                            color = if (selected) colorScheme.onPrimary else colorScheme.onSurfaceVariant,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     Surface(

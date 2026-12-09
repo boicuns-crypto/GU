@@ -97,6 +97,7 @@ import androidx.compose.ui.zIndex
 import com.example.core.input.CarLifeAccessibilityService
 import com.example.core.projection.CarLifeUiLayoutPreferences
 import com.example.core.projection.CarLifeViewportCalculator
+import com.example.core.projection.CockpitMapProvider
 import com.example.core.projection.LayoutRectPx
 import com.example.core.projection.SplitScreenPair
 import com.example.core.projection.SplitScreenPairPreferences
@@ -328,11 +329,15 @@ object CarLifeLauncherRepository {
     private const val TAG = "CarLifeLauncherRepo"
 
     val PREFERRED_NAV_PACKAGES = listOf(
-        "ru.dublgis.dgismobile"
+        "ru.dublgis.dgismobile",
+        "ru.yandex.yandexmaps",
+        "ru.yandex.yandexnavi"
     )
 
     private val priorityPackages = listOf(
         "ru.dublgis.dgismobile",
+        "ru.yandex.yandexmaps",
+        "ru.yandex.yandexnavi",
         "com.google.android.apps.maps",
         "ru.yandex.music",
         "com.spotify.music",
@@ -393,19 +398,22 @@ object CarLifeLauncherRepository {
     }
 
     /**
-     * Resolves 2ГИС (`ru.dublgis.dgismobile`) and launches / brings it to front on [targetDisplayId] via Shizuku.
+     * Resolves the user-selected Cockpit navigator ([CockpitMapProvider.DGIS] or [CockpitMapProvider.YANDEX])
+     * and launches / brings it to front on [targetDisplayId] via Shizuku.
      *
-     * @return `true` if 2ГИС was found and launched via Shizuku, `false` otherwise (caller opens embedded 2ГИС).
+     * @return `true` if the selected navigator app was found and launched via Shizuku, `false` otherwise
+     * (caller opens embedded Cockpit map WebView for that provider).
      */
     fun launchPreferredNavigatorOnShizuku(
         context: Context,
-        targetDisplayId: Int
+        targetDisplayId: Int,
+        mapProvider: CockpitMapProvider = CarLifeUiLayoutPreferences.config.value.cockpitMapProvider
     ): Boolean {
         if (targetDisplayId == Display.DEFAULT_DISPLAY) return false
         val pm = (context.applicationContext ?: context).packageManager
         val cached = _installedApps.value
 
-        for (pkg in PREFERRED_NAV_PACKAGES) {
+        for (pkg in mapProvider.packageNames) {
             val fromCache = cached.firstOrNull { it.packageName == pkg }
             val resolvedActivity = fromCache?.activityName
                 ?: runCatching { pm.getLaunchIntentForPackage(pkg)?.component?.className }.getOrNull()
@@ -426,7 +434,7 @@ object CarLifeLauncherRepository {
                 )
                 if (launched) {
                     lastLaunchedShizukuPackage = pkg
-                    val label = fromCache?.label ?: "2ГИС"
+                    val label = fromCache?.label ?: mapProvider.label
                     SplitScreenPairPreferences.recordRecentApp(pkg, label)
                     _lastLaunchStatus.value = "Shizuku Карта: $label ($pkg) -> VD #$targetDisplayId"
                     onShizukuAppLaunchedOnVirtualDisplay?.invoke(targetDisplayId)
@@ -498,13 +506,16 @@ object CarLifeLauncherRepository {
     }
 
     /**
-     * Best-effort launch of 2ГИС on the default phone display
+     * Best-effort launch of the selected navigator ([CockpitMapProvider]) on the default phone display
      * (used when pressing the steering-wheel NAVI button in `MIRRORING` mode).
      */
-    fun launchPreferredNavigatorOnDefaultDisplay(context: Context): Boolean {
+    fun launchPreferredNavigatorOnDefaultDisplay(
+        context: Context,
+        mapProvider: CockpitMapProvider = CarLifeUiLayoutPreferences.config.value.cockpitMapProvider
+    ): Boolean {
         val appCtx = context.applicationContext ?: context
         val pm = appCtx.packageManager
-        for (pkg in PREFERRED_NAV_PACKAGES) {
+        for (pkg in mapProvider.packageNames) {
             val launchIntent = runCatching { pm.getLaunchIntentForPackage(pkg) }.getOrNull()
             if (launchIntent != null) {
                 launchIntent.addFlags(
@@ -515,8 +526,8 @@ object CarLifeLauncherRepository {
                     true
                 }.getOrDefault(false)
                 if (started) {
-                    SplitScreenPairPreferences.recordRecentApp(pkg, "2ГИС")
-                    _lastLaunchStatus.value = "Навигация 2ГИС ($pkg) открыта на экране телефона"
+                    SplitScreenPairPreferences.recordRecentApp(pkg, mapProvider.label)
+                    _lastLaunchStatus.value = "Навигация ${mapProvider.label} ($pkg) открыта на экране телефона"
                     return true
                 }
             }
@@ -932,7 +943,8 @@ fun CarLifeAppLauncherScreen(
         } else if (isShizukuMode && virtualDisplayId != Display.DEFAULT_DISPLAY) {
             val launchedNative = CarLifeLauncherRepository.launchPreferredNavigatorOnShizuku(
                 context = context,
-                targetDisplayId = virtualDisplayId
+                targetDisplayId = virtualDisplayId,
+                mapProvider = layoutConfig.cockpitMapProvider
             )
             if (!launchedNative) {
                 hasEverOpenedEmbeddedMap = true
@@ -1012,7 +1024,7 @@ fun CarLifeAppLauncherScreen(
                             ),
                         contentAlignment = Alignment.Center
                     ) {
-                        val contentModifier = if (layoutConfig.force16by9Format) {
+                        val contentModifier = if (layoutConfig.force16by9Format && isCarLifeContentVisible) {
                             val availW = with(density) { maxWidth.roundToPx() }.coerceAtLeast(1)
                             val availH = with(density) { maxHeight.roundToPx() }.coerceAtLeast(1)
                             val fitted = CarLifeViewportCalculator.computeAspectFitRectInside(
@@ -1085,6 +1097,10 @@ fun CarLifeAppLauncherScreen(
                                     apps = filteredApps,
                                     totalAppCount = apps.size,
                                     selectedFilter = selectedFilter,
+                                    selectedMapProvider = layoutConfig.cockpitMapProvider,
+                                    onSelectMapProvider = { provider ->
+                                        CarLifeUiLayoutPreferences.setCockpitMapProvider(context, provider)
+                                    },
                                     isWideScreen = true,
                                     splitPairs = splitPairs,
                                     activeSplitPairId = activeSplitPair?.id,
@@ -1143,7 +1159,7 @@ fun CarLifeAppLauncherScreen(
                             .weight(1f),
                         contentAlignment = Alignment.Center
                     ) {
-                        val compactContentModifier = if (layoutConfig.force16by9Format) {
+                        val compactContentModifier = if (layoutConfig.force16by9Format && isCarLifeContentVisible) {
                             val availW = with(density) { maxWidth.roundToPx() }.coerceAtLeast(1)
                             val availH = with(density) { maxHeight.roundToPx() }.coerceAtLeast(1)
                             val fitted = CarLifeViewportCalculator.computeAspectFitRectInside(
@@ -1216,6 +1232,10 @@ fun CarLifeAppLauncherScreen(
                                     apps = filteredApps,
                                     totalAppCount = apps.size,
                                     selectedFilter = selectedFilter,
+                                    selectedMapProvider = layoutConfig.cockpitMapProvider,
+                                    onSelectMapProvider = { provider ->
+                                        CarLifeUiLayoutPreferences.setCockpitMapProvider(context, provider)
+                                    },
                                     isWideScreen = false,
                                     splitPairs = splitPairs,
                                     activeSplitPairId = activeSplitPair?.id,
@@ -1438,6 +1458,8 @@ private fun InstalledAppsGridPanel(
     apps: List<InstalledAppInfo>,
     totalAppCount: Int,
     selectedFilter: Int,
+    selectedMapProvider: CockpitMapProvider,
+    onSelectMapProvider: (CockpitMapProvider) -> Unit,
     isWideScreen: Boolean,
     splitPairs: List<SplitScreenPair>,
     activeSplitPairId: String?,
@@ -1454,145 +1476,223 @@ private fun InstalledAppsGridPanel(
     val vw = MaterialTheme.vwColors
 
     Card(
-        modifier = modifier.fillMaxHeight(),
+        modifier = modifier.fillMaxSize(),
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = colorScheme.surface),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         border = BorderStroke(1.dp, colorScheme.outline)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "JETTA Connect",
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontWeight = FontWeight.SemiBold
-                        ),
-                        color = colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("launcher_panel_title")
-                    )
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val showInlineMapToggle = maxWidth >= 460.dp
+            val gridColumns = when {
+                maxWidth >= 500.dp -> 6
+                isWideScreen -> 5
+                else -> 4
+            }
 
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        FilterTabChip(
-                            label = "Авто",
-                            selected = selectedFilter == LauncherFilterPreferences.FILTER_AUTO,
-                            testTag = "filter_auto_apps_chip",
-                            onClick = { onSelectFilter(LauncherFilterPreferences.FILTER_AUTO) }
-                        )
-                        FilterTabChip(
-                            label = "Все (${com.example.ui.theme.formatThousands(totalAppCount)})",
-                            selected = selectedFilter == LauncherFilterPreferences.FILTER_ALL,
-                            testTag = "filter_all_apps_chip",
-                            onClick = { onSelectFilter(LauncherFilterPreferences.FILTER_ALL) }
-                        )
-                        Surface(
+                        Text(
+                            text = "JETTA Connect",
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 15.sp
+                            ),
+                            color = colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
-                                .size(34.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable(onClick = onRefreshApps)
-                                .testTag("refresh_apps_button"),
-                            color = colorScheme.surfaceVariant,
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, colorScheme.outline)
+                                .weight(1f)
+                                .testTag("launcher_panel_title")
+                        )
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Default.Refresh,
-                                    contentDescription = "Обновить список приложений",
-                                    tint = vw.accentBlue,
-                                    modifier = Modifier.size(18.dp)
+                            if (showInlineMapToggle) {
+                                CockpitMapProviderSelectorPill(
+                                    selectedProvider = selectedMapProvider,
+                                    onSelectProvider = onSelectMapProvider
                                 )
+                            }
+                            FilterTabChip(
+                                label = "Авто",
+                                selected = selectedFilter == LauncherFilterPreferences.FILTER_AUTO,
+                                testTag = "filter_auto_apps_chip",
+                                onClick = { onSelectFilter(LauncherFilterPreferences.FILTER_AUTO) }
+                            )
+                            FilterTabChip(
+                                label = "Все (${com.example.ui.theme.formatThousands(totalAppCount)})",
+                                selected = selectedFilter == LauncherFilterPreferences.FILTER_ALL,
+                                testTag = "filter_all_apps_chip",
+                                onClick = { onSelectFilter(LauncherFilterPreferences.FILTER_ALL) }
+                            )
+                            Surface(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .clickable(onClick = onRefreshApps)
+                                    .testTag("refresh_apps_button"),
+                                color = colorScheme.surfaceVariant,
+                                shape = RoundedCornerShape(9.dp),
+                                border = BorderStroke(1.dp, colorScheme.outline)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Default.Refresh,
+                                        contentDescription = "Обновить список приложений",
+                                        tint = vw.accentBlue,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
                             }
                         }
                     }
-                }
 
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(2.dp)
-                        .background(
-                            Brush.horizontalGradient(
-                                colors = listOf(
-                                    vw.accentBlue,
-                                    vw.accentBlue.copy(alpha = 0.45f),
-                                    colorScheme.outline.copy(alpha = 0.25f)
+                    if (!showInlineMapToggle) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Карта для кнопки «Карта»:",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colorScheme.onSurfaceVariant
+                            )
+                            CockpitMapProviderSelectorPill(
+                                selectedProvider = selectedMapProvider,
+                                onSelectProvider = onSelectMapProvider
+                            )
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(2.dp)
+                            .background(
+                                Brush.horizontalGradient(
+                                    colors = listOf(
+                                        vw.accentBlue,
+                                        vw.accentBlue.copy(alpha = 0.45f),
+                                        colorScheme.outline.copy(alpha = 0.25f)
+                                    )
                                 )
                             )
-                        )
+                    )
+                }
+
+                // Пары для раздельного экрана (directly inside Cockpit menu, NO extra sidebar)
+                CockpitSplitScreenPairsBar(
+                    pairs = splitPairs,
+                    activePairId = activeSplitPairId,
+                    onLaunchPair = onLaunchSplitPair,
+                    onSaveCurrentPairClick = onOpenSaveSplitPairDialog,
+                    onRenamePair = onRenameSplitPair,
+                    onDeletePair = onDeleteSplitPair
                 )
-            }
 
-            // Пары для раздельного экрана (directly inside Cockpit menu, NO extra sidebar)
-            CockpitSplitScreenPairsBar(
-                pairs = splitPairs,
-                activePairId = activeSplitPairId,
-                onLaunchPair = onLaunchSplitPair,
-                onSaveCurrentPairClick = onOpenSaveSplitPairDialog,
-                onRenamePair = onRenameSplitPair,
-                onDeletePair = onDeleteSplitPair
-            )
-
-            if (apps.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                if (apps.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            imageVector = CockpitIcons.AppsGrid,
-                            contentDescription = "Загрузка приложений",
-                            tint = vw.accentBlue,
-                            modifier = Modifier.size(32.dp)
-                        )
-                        Text(
-                            text = "Загрузка приложений смартфона...",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colorScheme.onSurfaceVariant
-                        )
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = CockpitIcons.AppsGrid,
+                                contentDescription = "Загрузка приложений",
+                                tint = vw.accentBlue,
+                                modifier = Modifier.size(32.dp)
+                            )
+                            Text(
+                                text = "Загрузка приложений смартфона...",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                } else {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(gridColumns),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .testTag("installed_apps_grid"),
+                        contentPadding = PaddingValues(1.dp),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        verticalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        items(
+                            items = apps,
+                            key = { "${it.packageName}/${it.activityName}" }
+                        ) { app ->
+                            AppLauncherTile(
+                                app = app,
+                                onClick = { onLaunchApp(app) }
+                            )
+                        }
                     }
                 }
-            } else {
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(if (isWideScreen) 4 else 3),
+            }
+        }
+    }
+}
+
+@Composable
+private fun CockpitMapProviderSelectorPill(
+    selectedProvider: CockpitMapProvider,
+    onSelectProvider: (CockpitMapProvider) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    Surface(
+        modifier = modifier.testTag("cockpit_map_provider_selector"),
+        shape = RoundedCornerShape(9.dp),
+        color = colorScheme.surfaceVariant,
+        border = BorderStroke(1.dp, colorScheme.outline)
+    ) {
+        Row(
+            modifier = Modifier.padding(2.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            CockpitMapProvider.entries.forEach { provider ->
+                val selected = selectedProvider == provider
+                Surface(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .testTag("installed_apps_grid"),
-                    contentPadding = PaddingValues(2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                        .clip(RoundedCornerShape(7.dp))
+                        .clickable { onSelectProvider(provider) }
+                        .testTag("cockpit_map_provider_${provider.id}"),
+                    color = if (selected) colorScheme.primary else Color.Transparent,
+                    shape = RoundedCornerShape(7.dp)
                 ) {
-                    items(
-                        items = apps,
-                        key = { "${it.packageName}/${it.activityName}" }
-                    ) { app ->
-                        AppLauncherTile(
-                            app = app,
-                            onClick = { onLaunchApp(app) }
-                        )
-                    }
+                    Text(
+                        text = provider.shortLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = FontFamily.SansSerif,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                        ),
+                        color = if (selected) colorScheme.onPrimary else colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
                 }
             }
         }
@@ -1615,15 +1715,15 @@ private fun CockpitSplitScreenPairsBar(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("cockpit_split_pairs_section"),
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(10.dp),
         color = colorScheme.surfaceVariant.copy(alpha = 0.65f),
         border = BorderStroke(1.dp, colorScheme.outline)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1632,7 +1732,7 @@ private fun CockpitSplitScreenPairsBar(
             ) {
                 Text(
                     text = "Пары для раздельного экрана",
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                     color = colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1647,7 +1747,7 @@ private fun CockpitSplitScreenPairsBar(
                     shape = RoundedCornerShape(8.dp)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -1655,7 +1755,7 @@ private fun CockpitSplitScreenPairsBar(
                             imageVector = Icons.Default.Add,
                             contentDescription = null,
                             tint = colorScheme.onPrimary,
-                            modifier = Modifier.size(14.dp)
+                            modifier = Modifier.size(13.dp)
                         )
                         Text(
                             text = "Сохранить текущую пару",
@@ -1676,7 +1776,7 @@ private fun CockpitSplitScreenPairsBar(
             } else {
                 LazyRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     lazyItems(
                         items = pairs,
@@ -1686,10 +1786,10 @@ private fun CockpitSplitScreenPairsBar(
                         val ratioText = if (pair.primaryFraction > 0.54f) "60/40" else "50/50"
                         Surface(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(RoundedCornerShape(9.dp))
                                 .clickable { onLaunchPair(pair) }
                                 .testTag("split_pair_card_${pair.id}"),
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(9.dp),
                             color = if (isActive) colorScheme.primary.copy(alpha = 0.14f) else colorScheme.surface,
                             border = BorderStroke(
                                 width = if (isActive) 1.5.dp else 1.dp,
@@ -1697,8 +1797,8 @@ private fun CockpitSplitScreenPairsBar(
                             )
                         ) {
                             Row(
-                                modifier = Modifier.padding(start = 10.dp, top = 6.dp, bottom = 6.dp, end = 4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.padding(start = 8.dp, top = 4.dp, bottom = 4.dp, end = 2.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column {
@@ -1719,27 +1819,27 @@ private fun CockpitSplitScreenPairsBar(
                                 IconButton(
                                     onClick = { onRenamePair(pair) },
                                     modifier = Modifier
-                                        .size(32.dp)
+                                        .size(28.dp)
                                         .testTag("rename_split_pair_${pair.id}")
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Edit,
                                         contentDescription = "Переименовать пару ${pair.name}",
                                         tint = colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(15.dp)
+                                        modifier = Modifier.size(14.dp)
                                     )
                                 }
                                 IconButton(
                                     onClick = { onDeletePair(pair) },
                                     modifier = Modifier
-                                        .size(32.dp)
+                                        .size(28.dp)
                                         .testTag("delete_split_pair_${pair.id}")
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Delete,
                                         contentDescription = "Удалить пару ${pair.name}",
                                         tint = colorScheme.error.copy(alpha = 0.85f),
-                                        modifier = Modifier.size(15.dp)
+                                        modifier = Modifier.size(14.dp)
                                     )
                                 }
                             }
@@ -2055,11 +2155,13 @@ private fun SaveSplitPairDialog(
     val slotChoices = remember(installedApps) {
         buildList {
             add(SplitScreenPairPreferences.PKG_2GIS to "2ГИС")
+            add("ru.yandex.yandexmaps" to "Яндекс Карты")
             add(SplitScreenPairPreferences.SLOT_APP_MEDIA to "Медиа")
             add(SplitScreenPairPreferences.PKG_YOUTUBE to "YouTube")
             installedApps
                 .filterNot {
                     it.packageName == SplitScreenPairPreferences.PKG_2GIS ||
+                        it.packageName == "ru.yandex.yandexmaps" ||
                         it.packageName == SplitScreenPairPreferences.PKG_YOUTUBE
                 }
                 .take(10)
@@ -2212,21 +2314,21 @@ private fun FilterTabChip(
     val colorScheme = MaterialTheme.colorScheme
     Surface(
         modifier = Modifier
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(9.dp))
             .clickable(onClick = onClick)
             .testTag(testTag),
         color = if (selected) colorScheme.primary else colorScheme.surfaceVariant,
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(9.dp),
         border = BorderStroke(1.dp, if (selected) colorScheme.primary else colorScheme.outline)
     ) {
         Text(
             text = label,
-            style = MaterialTheme.typography.labelMedium.tabular().copy(
+            style = MaterialTheme.typography.labelSmall.tabular().copy(
                 fontFamily = FontFamily.SansSerif,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
             ),
             color = if (selected) colorScheme.onPrimary else colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
         )
     }
 }
@@ -2242,12 +2344,12 @@ private fun AppLauncherTile(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .height(106.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .height(72.dp)
+            .clip(RoundedCornerShape(11.dp))
             .clickable(onClick = onClick)
             .testTag("app_tile_${app.packageName}"),
         color = colorScheme.surface,
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(11.dp),
         border = BorderStroke(
             width = 1.dp,
             color = colorScheme.outline
@@ -2256,7 +2358,7 @@ private fun AppLauncherTile(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 8.dp, vertical = 10.dp),
+                .padding(horizontal = 4.dp, vertical = 5.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
@@ -2265,15 +2367,15 @@ private fun AppLauncherTile(
                     bitmap = app.iconBitmap,
                     contentDescription = app.label,
                     modifier = Modifier
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(10.dp)),
+                        .size(32.dp)
+                        .clip(RoundedCornerShape(8.dp)),
                     contentScale = ContentScale.Fit
                 )
             } else {
                 Box(
                     modifier = Modifier
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .size(32.dp)
+                        .clip(RoundedCornerShape(8.dp))
                         .background(colorScheme.surfaceVariant),
                     contentAlignment = Alignment.Center
                 ) {
@@ -2281,20 +2383,20 @@ private fun AppLauncherTile(
                         imageVector = CockpitIcons.AppsGrid,
                         contentDescription = app.label,
                         tint = vw.accentBlue,
-                        modifier = Modifier.size(24.dp)
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(4.dp))
 
             Text(
                 text = app.label,
-                style = MaterialTheme.typography.labelMedium.copy(
+                style = MaterialTheme.typography.labelSmall.copy(
                     fontFamily = FontFamily.SansSerif,
                     fontWeight = FontWeight.Medium,
-                    fontSize = 12.sp,
-                    lineHeight = 14.sp
+                    fontSize = 10.5.sp,
+                    lineHeight = 12.sp
                 ),
                 color = colorScheme.onSurface,
                 maxLines = 2,

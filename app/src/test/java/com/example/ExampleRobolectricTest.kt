@@ -2932,6 +2932,55 @@ class ExampleRobolectricTest {
     }
     assertTrue(Embedded2GisMapsController.isNetworkAvailable(throwingContext))
   }
+
+  @Test
+  fun `CarLifeUiLayoutPreferences persists cockpitMapProvider between 2GIS and Yandex Maps`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    com.example.core.projection.CarLifeUiLayoutPreferences.clear(context)
+    try {
+      assertEquals(
+        com.example.core.projection.CockpitMapProvider.DGIS,
+        com.example.core.projection.CarLifeUiLayoutPreferences.config.value.cockpitMapProvider
+      )
+
+      com.example.core.projection.CarLifeUiLayoutPreferences.setCockpitMapProvider(
+        context,
+        com.example.core.projection.CockpitMapProvider.YANDEX
+      )
+      assertEquals(
+        com.example.core.projection.CockpitMapProvider.YANDEX,
+        com.example.core.projection.CarLifeUiLayoutPreferences.config.value.cockpitMapProvider
+      )
+
+      com.example.core.projection.CarLifeUiLayoutPreferences.init(context)
+      assertEquals(
+        com.example.core.projection.CockpitMapProvider.YANDEX,
+        com.example.core.projection.CarLifeUiLayoutPreferences.config.value.cockpitMapProvider
+      )
+
+      com.example.core.projection.CarLifeUiLayoutPreferences.setCockpitMapProvider(
+        context,
+        com.example.core.projection.CockpitMapProvider.DGIS
+      )
+      assertEquals(
+        com.example.core.projection.CockpitMapProvider.DGIS,
+        com.example.core.projection.CarLifeUiLayoutPreferences.config.value.cockpitMapProvider
+      )
+    } finally {
+      com.example.core.projection.CarLifeUiLayoutPreferences.clear(context)
+    }
+  }
+
+  @Test
+  fun `Embedded2GisMapsController trusts both 2GIS and Yandex map origins`() {
+    assertTrue(Embedded2GisMapsController.isTrustedMapOrigin("https://2gis.ru/"))
+    assertTrue(Embedded2GisMapsController.isTrustedMapOrigin("https://2gis.com/"))
+    assertTrue(Embedded2GisMapsController.isTrustedMapOrigin("https://yandex.ru/maps/"))
+    assertTrue(Embedded2GisMapsController.isTrustedMapOrigin("https://yandex.com/maps/"))
+    assertTrue(Embedded2GisMapsController.isTrustedMapOrigin("https://maps.yandex.ru/"))
+    assertFalse(Embedded2GisMapsController.isTrustedMapOrigin("https://untrusted.example.com/"))
+    assertFalse(Embedded2GisMapsController.isTrustedMapOrigin(null))
+  }
 }
 
 
