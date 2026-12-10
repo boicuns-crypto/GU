@@ -26,7 +26,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -123,6 +125,8 @@ fun VwCockpitLeftPanel(
     onRequestNotificationAccess: () -> Unit = {},
     isFloatingOverlay: Boolean = false,
     panelWidthDp: Int = VW_LEFT_PANEL_WIDTH_PX,
+    selectedTab: Int? = null,
+    onSelectTab: ((Int) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -173,13 +177,22 @@ fun VwCockpitLeftPanel(
                 else -> 48.dp
             }
 
+            val showSectionTabs = !isFloatingOverlay && onSelectTab != null && selectedTab != null
+            val stretchMediaWidget = !isCompactHeight && !isVeryCompactHeight
+
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = maxHeight)
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = outerPadH, vertical = outerPadV),
-                verticalArrangement = Arrangement.SpaceBetween
+                modifier = if (stretchMediaWidget) {
+                    Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = outerPadH, vertical = outerPadV)
+                } else {
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = maxHeight)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = outerPadH, vertical = outerPadV)
+                },
+                verticalArrangement = if (stretchMediaWidget) Arrangement.Top else Arrangement.SpaceBetween
             ) {
                 // 1. Top block: Crisp tabular clock + Day/Night button, with JETTA Connect badge underneath
                 Column(verticalArrangement = Arrangement.spacedBy(blockGap)) {
@@ -318,11 +331,47 @@ fun VwCockpitLeftPanel(
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
+
+                    // 2b. Full-word Workspace Section Switcher grouped cleanly inside Left Column
+                    if (showSectionTabs) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("left_panel_section_tabs"),
+                            verticalArrangement = Arrangement.spacedBy(if (isCompactHeight) 4.dp else 5.dp)
+                        ) {
+                            val tabHeight = if (isCompactHeight) 36.dp else 40.dp
+                            VwLeftSectionTabRow(
+                                label = "Лаунчер",
+                                icon = CockpitIcons.AppsGrid,
+                                selected = selectedTab == 0,
+                                rowHeight = tabHeight,
+                                testTag = "nav_app_launcher",
+                                onClick = { onSelectTab(0) }
+                            )
+                            VwLeftSectionTabRow(
+                                label = "Подключение",
+                                icon = Icons.Default.CheckCircle,
+                                selected = selectedTab == 1,
+                                rowHeight = tabHeight,
+                                testTag = "nav_setup_checklist",
+                                onClick = { onSelectTab(1) }
+                            )
+                            VwLeftSectionTabRow(
+                                label = "Настройки",
+                                icon = Icons.Default.Settings,
+                                selected = selectedTab == 2,
+                                rowHeight = tabHeight,
+                                testTag = "nav_settings",
+                                onClick = { onSelectTab(2) }
+                            )
+                        }
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(if (isCompactHeight) 8.dp else 10.dp))
 
-                // 3. Bottom block: Compact VW MIB3 Music Player Widget (never collides with top block)
+                // 3. Bottom block: VW MIB3 Music Player Widget stretched neatly into remaining space
                 VwCompactMediaPlayerWidget(
                     mediaState = mediaState,
                     onPlayPause = onPlayPause,
@@ -331,9 +380,65 @@ fun VwCockpitLeftPanel(
                     onRequestNotificationAccess = onRequestNotificationAccess,
                     showGrantAccessCta = !isFloatingOverlay && !mediaState.hasNotificationAccess,
                     compact = isCompactHeight,
-                    extraNarrow = isNarrowPanel
+                    extraNarrow = isNarrowPanel,
+                    stretchToFillHeight = stretchMediaWidget,
+                    modifier = if (stretchMediaWidget) Modifier.weight(1f) else Modifier
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun VwLeftSectionTabRow(
+    label: String,
+    icon: ImageVector,
+    selected: Boolean,
+    rowHeight: Dp,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val containerColor = if (selected) colorScheme.primaryContainer else colorScheme.surfaceVariant
+    val contentColor = if (selected) colorScheme.onPrimaryContainer else colorScheme.onSurface
+    val borderColor = if (selected) colorScheme.primary else colorScheme.outline
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = rowHeight)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .testTag(testTag),
+        color = containerColor,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, borderColor)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = if (selected) colorScheme.primary else contentColor,
+                modifier = Modifier.size(17.dp)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontFamily = FontFamily.SansSerif,
+                    fontSize = 13.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                ),
+                color = contentColor,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Clip
+            )
         }
     }
 }
@@ -446,23 +551,31 @@ fun VwCompactMediaPlayerWidget(
     showGrantAccessCta: Boolean = false,
     compact: Boolean = false,
     extraNarrow: Boolean = false,
+    stretchToFillHeight: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val vw = MaterialTheme.vwColors
-    val coverSize = if (compact || extraNarrow) 34.dp else 40.dp
-    val visualSideBtnSize = if (compact || extraNarrow) 38.dp else 42.dp
-    val visualPlayBtnSize = if (compact || extraNarrow) 42.dp else 46.dp
+    val coverSize = when {
+        compact || extraNarrow -> 34.dp
+        stretchToFillHeight -> 48.dp
+        else -> 40.dp
+    }
+    val visualSideBtnSize = if (compact || extraNarrow) 38.dp else 44.dp
+    val visualPlayBtnSize = if (compact || extraNarrow) 42.dp else 48.dp
 
     Surface(
         modifier = modifier
             .fillMaxWidth()
+            .then(if (stretchToFillHeight) Modifier.fillMaxHeight() else Modifier)
             .testTag("vw_media_player_widget"),
         color = colorScheme.surfaceVariant,
         shape = RoundedCornerShape(12.dp),
         border = BorderStroke(1.dp, colorScheme.outline)
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = if (stretchToFillHeight) Modifier.fillMaxSize() else Modifier.fillMaxWidth()
+        ) {
             // Signature VW MIB3 top accent stripe
             Box(
                 modifier = Modifier
@@ -472,10 +585,21 @@ fun VwCompactMediaPlayerWidget(
             )
 
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = if (compact || extraNarrow) 8.dp else 10.dp, vertical = if (compact) 8.dp else 10.dp),
-                verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp)
+                modifier = if (stretchToFillHeight) {
+                    Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .padding(horizontal = if (extraNarrow) 8.dp else 10.dp, vertical = 12.dp)
+                } else {
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = if (compact || extraNarrow) 8.dp else 10.dp, vertical = if (compact) 8.dp else 10.dp)
+                },
+                verticalArrangement = if (stretchToFillHeight) {
+                    Arrangement.SpaceBetween
+                } else {
+                    Arrangement.spacedBy(if (compact) 6.dp else 8.dp)
+                }
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),

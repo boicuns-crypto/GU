@@ -24,8 +24,8 @@ android {
     }
     minSdk = 24
     targetSdk = 36
-    versionCode = 2
-    versionName = if (isMirrorOnlyEdition) "1.1-mirror" else "1.1"
+    versionCode = 3
+    versionName = if (isMirrorOnlyEdition) "1.2-mirror" else "1.2"
     buildConfigField("boolean", "MIRROR_ONLY_EDITION", isMirrorOnlyEdition.toString())
     manifestPlaceholders["appLabel"] = if (isMirrorOnlyEdition) "Jetta Mirror" else "@string/app_name"
 
@@ -79,6 +79,7 @@ android {
     unitTests {
       isIncludeAndroidResources = true
       all {
+        it.forkEvery = 1
         it.systemProperty(
           "robolectric.dependency.repo.url",
           "https://maven-central.storage-download.googleapis.com/maven2"

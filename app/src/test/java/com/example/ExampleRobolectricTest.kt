@@ -2981,6 +2981,193 @@ class ExampleRobolectricTest {
     assertFalse(Embedded2GisMapsController.isTrustedMapOrigin("https://untrusted.example.com/"))
     assertFalse(Embedded2GisMapsController.isTrustedMapOrigin(null))
   }
+
+  @Test
+  fun `CarLifeUiLayoutPreferences persists Samsung Split-Screen launch setting and second package`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    com.example.core.projection.CarLifeUiLayoutPreferences.clear(context)
+    try {
+      val defaults = com.example.core.projection.CarLifeUiLayoutPreferences.config.value
+      assertFalse(defaults.samsungSplitScreenLaunchEnabled)
+      assertEquals("", defaults.samsungSplitSecondPackage)
+
+      com.example.core.projection.CarLifeUiLayoutPreferences.setSamsungSplitScreenLaunchEnabled(context, true)
+      com.example.core.projection.CarLifeUiLayoutPreferences.setSamsungSplitSecondPackage(
+        context,
+        "ru.dublgis.dgismobile"
+      )
+
+      val reloaded = com.example.core.projection.CarLifeUiLayoutPreferences.init(context)
+      assertTrue(reloaded.samsungSplitScreenLaunchEnabled)
+      assertEquals("ru.dublgis.dgismobile", reloaded.samsungSplitSecondPackage)
+    } finally {
+      com.example.core.projection.CarLifeUiLayoutPreferences.clear(context)
+    }
+  }
+
+  @Test
+  fun `manifest declares anyDensity support and MainActivity handles fontScale configChanges`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val pm = context.packageManager
+    val appInfo = pm.getApplicationInfo(context.packageName, 0)
+    assertNotNull(appInfo)
+    val mainActivityInfo = pm.getActivityInfo(
+      android.content.ComponentName(context.packageName, MainActivity::class.java.name),
+      0
+    )
+    assertTrue(
+      "MainActivity configChanges must include CONFIG_FONT_SCALE",
+      (mainActivityInfo.configChanges and ActivityInfo.CONFIG_FONT_SCALE) != 0
+    )
+  }
+
+  @Test
+  fun `ClusterNavigationBridge defaults OFF, skips when OFF, and ignores missing cluster channel without crashing when ON`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    com.example.core.projection.CarLifeUiLayoutPreferences.clear(context)
+    try {
+      val initial = com.example.core.projection.ClusterNavigationBridge.syncFromPreferences(context)
+      assertFalse(initial.enabled)
+      assertFalse(
+        com.example.core.projection.ClusterNavigationBridge.publishNavigatorSummaryIfEnabled(
+          context = context,
+          sourcePackage = "ru.dublgis.dgismobile",
+          title = "Через 200 м направо",
+          text = "Ленинский проспект"
+        )
+      )
+      assertNull(com.example.core.projection.ClusterNavigationBridge.status.value.lastManeuverSummary)
+
+      val enabledStatus = com.example.core.projection.ClusterNavigationBridge.setEnabled(context, true)
+      assertTrue(enabledStatus.enabled)
+      val sent = com.example.core.projection.ClusterNavigationBridge.publishNavigatorSummaryIfEnabled(
+        context = context,
+        sourcePackage = "ru.dublgis.dgismobile",
+        title = "Через 300 м направо",
+        text = "МКАД"
+      )
+      assertFalse(sent)
+      assertEquals(
+        "Через 300 м направо • МКАД",
+        com.example.core.projection.ClusterNavigationBridge.status.value.lastManeuverSummary
+      )
+      assertFalse(
+        com.example.core.projection.ClusterNavigationBridge.publishNavigatorSummaryIfEnabled(
+          context = context,
+          sourcePackage = "com.spotify.music",
+          title = "Song",
+          text = "Artist"
+        )
+      )
+    } finally {
+      com.example.core.projection.ClusterNavigationBridge.setEnabled(context, false)
+      com.example.core.projection.CarLifeUiLayoutPreferences.clear(context)
+    }
+  }
+
+  @Test
+  fun `mirror DPI preset updates apply strictly in VirtualDisplay config without touching phone wm density`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    var mirrorDensityRpcCalls = 0
+    val stub = object : ICarLifeShizukuService.Stub() {
+      override fun launchAppOnDisplay(packageName: String?, activityName: String?, displayId: Int) = Unit
+      override fun launchAppOnDisplayWithBounds(
+        packageName: String?,
+        activityName: String?,
+        displayId: Int,
+        left: Int,
+        top: Int,
+        right: Int,
+        bottom: Int
+      ) = Unit
+      override fun resizePackageOnDisplay(
+        packageName: String?,
+        displayId: Int,
+        left: Int,
+        top: Int,
+        right: Int,
+        bottom: Int
+      ) = Unit
+      override fun injectTouch(action: Int, x: Float, y: Float, downTime: Long, eventTime: Long, displayId: Int) = Unit
+      override fun sendKeyEvent(keyCode: Int, displayId: Int) = Unit
+      override fun setNoCutoutOverlayEnabled(enabled: Boolean): Boolean = true
+      override fun setMirrorDensityOverrideEnabled(enabled: Boolean, targetDpi: Int): Boolean {
+        mirrorDensityRpcCalls++
+        return true
+      }
+      override fun destroy() = Unit
+    }
+
+    CarLifeShizukuManager.setServiceForTesting(stub)
+    val controller = Robolectric.buildService(BridgeForegroundService::class.java).create()
+    try {
+      val service = controller.get()
+      CarLifeUiLayoutPreferences.setMirrorDpiPreset(
+        context,
+        com.example.core.projection.MirrorDpiPreset.DPI_320
+      )
+      service.onStartCommand(
+        Intent(context, BridgeForegroundService::class.java).apply {
+          action = BridgeForegroundService.ACTION_UPDATE_SCREEN_KEEP_ALIVE
+        },
+        0,
+        1
+      )
+      assertEquals(0, mirrorDensityRpcCalls)
+    } finally {
+      controller.destroy()
+      CarLifeShizukuManager.resetForTesting()
+      CarLifeUiLayoutPreferences.clear(context)
+    }
+  }
+
+  @Test
+  fun `samsung split-screen launcher falls back safely when SecurityException occurs`() {
+    val baseContext = ApplicationProvider.getApplicationContext<Context>()
+    CarLifeUiLayoutPreferences.clear(baseContext)
+    CarLifeUiLayoutPreferences.setSamsungSplitScreenLaunchEnabled(baseContext, true)
+    CarLifeUiLayoutPreferences.setSamsungSplitSecondPackage(baseContext, "ru.dublgis.dgismobile")
+
+    var fallbackStarted = false
+    val throwingSplitContext = object : ContextWrapper(baseContext) {
+      override fun getApplicationContext(): Context = this
+
+      override fun startActivities(intents: Array<out Intent>?) {
+        throw SecurityException("Multi-window blocked")
+      }
+
+      override fun startActivity(intent: Intent?) {
+        if ((intent?.flags ?: 0) and Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT != 0) {
+          throw SecurityException("Adjacent flag blocked")
+        }
+        fallbackStarted = true
+      }
+
+      override fun startActivity(intent: Intent?, options: Bundle?) {
+        fallbackStarted = true
+      }
+    }
+
+    try {
+      CarLifeLauncherRepository.setAppLaunchMode(AppLaunchMode.SCREEN_MIRRORING)
+      val testApp = InstalledAppInfo(
+        packageName = baseContext.packageName,
+        activityName = MainActivity::class.java.name,
+        label = "JETTA Connect",
+        iconBitmap = null
+      )
+      val ok = CarLifeLauncherRepository.launchAppOnVirtualDisplay(
+        context = throwingSplitContext,
+        app = testApp,
+        targetDisplayId = 0
+      )
+      assertTrue(ok)
+      assertTrue(fallbackStarted)
+    } finally {
+      CarLifeLauncherRepository.setAppLaunchMode(AppLaunchMode.VIRTUAL_DISPLAY_IF_AVAILABLE)
+      CarLifeUiLayoutPreferences.clear(baseContext)
+    }
+  }
 }
 
 

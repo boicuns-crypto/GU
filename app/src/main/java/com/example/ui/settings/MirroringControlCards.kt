@@ -842,9 +842,9 @@ fun ScreenAndGeometrySettingsCard(
                 val formattedResolution = formatDimensionsWithThousands(configuredWidth, configuredHeight)
                 Text(
                     text = if (isAutoHuResolution) {
-                        "Целевое разрешение потока: Авто (от ГУ) • $formattedResolution • $activeCockpitDpi dpi"
+                        "Целевое разрешение потока: Авто (от ГУ) • $formattedResolution • $activeCockpitDpi dpi (со следующей сессии; без изменения экрана смартфона)"
                     } else {
-                        "Целевое разрешение потока: $formattedResolution • $activeCockpitDpi dpi"
+                        "Целевое разрешение потока: $formattedResolution • $activeCockpitDpi dpi (со следующей сессии; без изменения экрана смартфона)"
                     },
                     color = colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.labelMedium.tabular()
@@ -873,6 +873,26 @@ fun ScreenAndGeometrySettingsCard(
                         selected = !isAutoHuResolution && configuredWidth == 1030 && configuredHeight == 720,
                         testTag = "res_1030x720_btn",
                         onClick = { onSelectResolution(1030, 720) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ResolutionPresetChip(
+                        label = "1 280 × 768",
+                        selected = !isAutoHuResolution && configuredWidth == 1280 && configuredHeight == 768,
+                        testTag = "res_1280x768_btn",
+                        onClick = { onSelectResolution(1280, 768) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    ResolutionPresetChip(
+                        label = "1 024 × 720",
+                        selected = !isAutoHuResolution && configuredWidth == 1024 && configuredHeight == 720,
+                        testTag = "res_1024x720_btn",
+                        onClick = { onSelectResolution(1024, 720) },
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -1064,7 +1084,7 @@ fun MirroringQuickTuningCard(
                         color = colorScheme.onSurface
                     )
                     Text(
-                        text = "Применяется ТОЛЬКО во время активного режима «Зеркало» (${formatThousands(effectiveDpi)} dpi); при выходе возвращается стандарт",
+                        text = "Только для виртуального потока / зеркалирования (${formatThousands(effectiveDpi)} dpi); применяется со следующей сессии и не меняет системный DPI смартфона",
                         style = MaterialTheme.typography.labelSmall.tabular(),
                         color = colorScheme.onSurfaceVariant
                     )
@@ -1127,7 +1147,7 @@ fun MirroringQuickTuningCard(
                                 Text(
                                     text = preset.shortDescription,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (selected) colorScheme.onPrimary.copy(alpha = 0.85f) else vw.textMuted,
+                                    color = if (selected) colorScheme.onPrimary.copy(alpha = 0.88f) else colorScheme.onSurfaceVariant,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )

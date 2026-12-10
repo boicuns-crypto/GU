@@ -123,6 +123,9 @@ data class CarLifeUiLayoutConfig(
     val force16by9Format: Boolean = false,
     val mirrorDpiPreset: MirrorDpiPreset = MirrorDpiPreset.AUTO,
     val cockpitMapProvider: CockpitMapProvider = CockpitMapProvider.DGIS,
+    val samsungSplitScreenLaunchEnabled: Boolean = false,
+    val samsungSplitSecondPackage: String = "",
+    val clusterNavigationOutputEnabled: Boolean = false,
     val baseWidthPx: Int = 1280,
     val baseHeightPx: Int = 720,
     val controlBarHeightDp: Int = CarLifeViewportCalculator.DEFAULT_CONTROL_BAR_HEIGHT_DP
@@ -147,6 +150,9 @@ object CarLifeUiLayoutPreferences {
     const val KEY_EXPERIMENTAL_MIRROR_384_DPI = "experimental_mirror_384_dpi"
     const val KEY_MIRROR_DPI_PRESET = "mirror_dpi_preset"
     const val KEY_COCKPIT_MAP_PROVIDER = "cockpit_map_provider"
+    const val KEY_SAMSUNG_SPLIT_SCREEN_LAUNCH = "samsung_split_screen_launch"
+    const val KEY_SAMSUNG_SPLIT_SECOND_PACKAGE = "samsung_split_second_package"
+    const val KEY_CLUSTER_NAV_OUTPUT_ENABLED = "cluster_nav_output_enabled"
 
     private val _config = MutableStateFlow(CarLifeUiLayoutConfig())
     val config: StateFlow<CarLifeUiLayoutConfig> = _config.asStateFlow()
@@ -163,11 +169,17 @@ object CarLifeUiLayoutPreferences {
             MirrorDpiPreset.AUTO
         }
         val mapProvider = CockpitMapProvider.fromId(prefs.getString(KEY_COCKPIT_MAP_PROVIDER, null))
+        val samsungSplitEnabled = prefs.getBoolean(KEY_SAMSUNG_SPLIT_SCREEN_LAUNCH, false)
+        val samsungSplitSecondPkg = prefs.getString(KEY_SAMSUNG_SPLIT_SECOND_PACKAGE, "").orEmpty()
+        val clusterNavEnabled = prefs.getBoolean(KEY_CLUSTER_NAV_OUTPUT_ENABLED, false)
         val loaded = CarLifeUiLayoutConfig(
             pinAppsWindowInCarLife = prefs.getBoolean(KEY_PIN_APPS_WINDOW_IN_CARLIFE, true),
             force16by9Format = prefs.getBoolean(KEY_FORCE_16_BY_9_FORMAT, false),
             mirrorDpiPreset = preset,
-            cockpitMapProvider = mapProvider
+            cockpitMapProvider = mapProvider,
+            samsungSplitScreenLaunchEnabled = samsungSplitEnabled,
+            samsungSplitSecondPackage = samsungSplitSecondPkg,
+            clusterNavigationOutputEnabled = clusterNavEnabled
         )
         _config.value = loaded
         return loaded
@@ -215,6 +227,43 @@ object CarLifeUiLayoutPreferences {
             val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             prefs.edit()
                 .putString(KEY_COCKPIT_MAP_PROVIDER, provider.id)
+                .commit()
+        }
+        _config.value = updated
+        return updated
+    }
+
+    fun setSamsungSplitScreenLaunchEnabled(context: Context?, enabled: Boolean): CarLifeUiLayoutConfig {
+        val updated = _config.value.copy(samsungSplitScreenLaunchEnabled = enabled)
+        if (context != null) {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.edit()
+                .putBoolean(KEY_SAMSUNG_SPLIT_SCREEN_LAUNCH, enabled)
+                .commit()
+        }
+        _config.value = updated
+        return updated
+    }
+
+    fun setSamsungSplitSecondPackage(context: Context?, packageName: String): CarLifeUiLayoutConfig {
+        val normalized = packageName.trim()
+        val updated = _config.value.copy(samsungSplitSecondPackage = normalized)
+        if (context != null) {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.edit()
+                .putString(KEY_SAMSUNG_SPLIT_SECOND_PACKAGE, normalized)
+                .commit()
+        }
+        _config.value = updated
+        return updated
+    }
+
+    fun setClusterNavigationOutputEnabled(context: Context?, enabled: Boolean): CarLifeUiLayoutConfig {
+        val updated = _config.value.copy(clusterNavigationOutputEnabled = enabled)
+        if (context != null) {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.edit()
+                .putBoolean(KEY_CLUSTER_NAV_OUTPUT_ENABLED, enabled)
                 .commit()
         }
         _config.value = updated

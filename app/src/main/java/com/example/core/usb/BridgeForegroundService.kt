@@ -1040,10 +1040,9 @@ class BridgeForegroundService : Service() {
             CarLifeShizukuManager.init(applicationContext)
             val shizukuSnap = CarLifeShizukuManager.refreshStatus(applicationContext)
             val cfg = ScreenKeepAlivePreferences.config.value
-            val layoutCfg = CarLifeUiLayoutPreferences.config.value
             if (activeAppMode == AppMode.SHIZUKU_COCKPIT ||
                 (activeAppMode == AppMode.MIRRORING &&
-                    (cfg.fillCameraCutoutOnUsb || layoutCfg.mirrorDpiPreset.overrideDpi != null) &&
+                    cfg.fillCameraCutoutOnUsb &&
                     shizukuSnap.isBinderAlive &&
                     shizukuSnap.hasPermission)
             ) {
@@ -1129,6 +1128,9 @@ class BridgeForegroundService : Service() {
             onScreenOn = {
                 if (::projectionManager.isInitialized) {
                     projectionManager.onPhoneScreenStateChanged(isScreenOff = false)
+                }
+                if (!AppEditionConfig.isMirrorOnly) {
+                    runCatching { MediaPlayerController.refreshSessions() }
                 }
                 serviceScope.launch {
                     if (usbTransport.state.value is UsbTransportState.Connected &&
@@ -1617,9 +1619,17 @@ class BridgeForegroundService : Service() {
                     targetFps = activeFps
                 }
 
-                activeWidth = targetWidth
-                activeHeight = targetHeight
-                activeFps = targetFps
+                val isSessionBusy = projectionManager.stats.value.isRunning ||
+                    isVideoChannelReadyForStreaming ||
+                    usbTransport.state.value is UsbTransportState.Connected
+
+                if (!isSessionBusy) {
+                    activeWidth = targetWidth
+                    activeHeight = targetHeight
+                    activeFps = targetFps
+                    controlStateMachine.setPreferredResolution(targetWidth, targetHeight)
+                }
+
                 BridgeTelemetryBus.updateState {
                     it.copy(
                         isAutoHuResolution = isAutoHuResolution,
@@ -1627,31 +1637,15 @@ class BridgeForegroundService : Service() {
                         configuredHeight = targetHeight,
                         configuredBitrateBps = bitrate,
                         controlSession = controlStateMachine.sessionState.value,
-                        lastProtocolEvent = if (isAutoHuResolution) {
-                            "Video Config: Авто (от ГУ) → ${targetWidth}×${targetHeight} @ ${bitrate / 1000} kbps"
-                        } else {
-                            "Video Config Set: ${targetWidth}×${targetHeight} @ ${bitrate / 1000} kbps"
+                        lastProtocolEvent = when {
+                            isSessionBusy ->
+                                "Сохранено (${targetWidth}×${targetHeight} @ ${bitrate / 1000} kbps) — применится со следующей сессии трансляции"
+                            isAutoHuResolution ->
+                                "Video Config: Авто (от ГУ) → ${targetWidth}×${targetHeight} @ ${bitrate / 1000} kbps"
+                            else ->
+                                "Video Config Set: ${targetWidth}×${targetHeight} @ ${bitrate / 1000} kbps"
                         }
                     )
-                }
-                if (projectionManager.stats.value.isRunning) {
-                    val wasReady = isVideoChannelReadyForStreaming
-                    serviceScope.launch {
-                        projectionManager.startProjection(
-                            width = targetWidth,
-                            height = targetHeight,
-                            frameRate = targetFps,
-                            bitRate = bitrate,
-                            sourceMode = activeVideoSourceMode,
-                            targetAppMode = activeAppMode
-                        )
-                        if (wasReady && usbTransport.state.value is UsbTransportState.Connected) {
-                            triggerAutoVideoEncoderStart(
-                                reason = "Resolution/Bitrate Updated (${targetWidth}×${targetHeight})",
-                                includeForegroundAndScreenOn = true
-                            )
-                        }
-                    }
                 }
             }
 
@@ -1728,9 +1722,8 @@ class BridgeForegroundService : Service() {
                 if (!AppEditionConfig.isMirrorOnly) {
                     val shizukuSnap = CarLifeShizukuManager.refreshStatus(applicationContext)
                     val keepAliveCfg = ScreenKeepAlivePreferences.config.value
-                    val layoutCfg = CarLifeUiLayoutPreferences.config.value
                     val needShizukuForMirroring = mode == AppMode.MIRRORING &&
-                        (keepAliveCfg.fillCameraCutoutOnUsb || layoutCfg.mirrorDpiPreset.overrideDpi != null) &&
+                        keepAliveCfg.fillCameraCutoutOnUsb &&
                         shizukuSnap.isBinderAlive &&
                         shizukuSnap.hasPermission
                     if (mode == AppMode.SHIZUKU_COCKPIT || needShizukuForMirroring) {
@@ -1739,13 +1732,11 @@ class BridgeForegroundService : Service() {
                     } else if (previousMode == AppMode.SHIZUKU_COCKPIT || previousMode == AppMode.MIRRORING) {
                         CarLifeShizukuManager.cleanupAndResetThenUnbind(applicationContext)
                     }
-                    if (mode != AppMode.MIRRORING) {
-                        if (CarLifeShizukuManager.noCutoutOverlayEnabledByBridge) {
-                            CarLifeShizukuManager.setNoCutoutOverlayEnabledAsync(false)
-                        }
-                        if (CarLifeShizukuManager.mirrorDensityOverrideAppliedByBridge) {
-                            CarLifeShizukuManager.setMirrorDensityOverrideEnabledAsync(false)
-                        }
+                    if (mode != AppMode.MIRRORING && CarLifeShizukuManager.noCutoutOverlayEnabledByBridge) {
+                        CarLifeShizukuManager.setNoCutoutOverlayEnabledAsync(false)
+                    }
+                    if (CarLifeShizukuManager.mirrorDensityOverrideAppliedByBridge) {
+                        CarLifeShizukuManager.setMirrorDensityOverrideEnabledAsync(false)
                     }
                 }
                 syncScreenKeepAliveState(force = true)
@@ -1987,20 +1978,12 @@ class BridgeForegroundService : Service() {
                 syncScreenKeepAliveState(force = true)
                 if (::projectionManager.isInitialized && projectionManager.stats.value.isRunning) {
                     val wasReady = isVideoChannelReadyForStreaming
-                    serviceScope.launch {
-                        projectionManager.ensureProjectionStarted(
-                            width = activeWidth,
-                            height = activeHeight,
-                            frameRate = activeFps,
-                            bitRate = activeBitrateBps,
-                            sourceMode = activeVideoSourceMode,
-                            targetAppMode = activeAppMode
-                        )
-                        projectionManager.recalculatePhysicalScreenBounds(requestSyncOnChange = wasReady)
-                        if (wasReady && usbTransport.state.value is UsbTransportState.Connected) {
-                            projectionManager.requestInstantIdrKeyFrame()
-                        }
-                    }
+                    val layoutCfg = CarLifeUiLayoutPreferences.config.value
+                    projectionManager.syncLiveLayoutWithoutRestart(
+                        force16by9Format = layoutCfg.force16by9Format,
+                        pinAppsWindowInCarLife = layoutCfg.pinAppsWindowInCarLife,
+                        requestSyncOnChange = wasReady && usbTransport.state.value is UsbTransportState.Connected
+                    )
                 }
             }
 
@@ -2052,14 +2035,7 @@ class BridgeForegroundService : Service() {
             isMirroringMode = mirroringMode,
             isShizukuReady = isShizukuReady
         )
-        val targetMirrorDpiOverride = if (mirroringMode && isStreamingOrProjecting) {
-            layoutCfg.mirrorDpiPreset.overrideDpi
-        } else {
-            null
-        }
-        if ((shouldApplyShizukuCutout || (targetMirrorDpiOverride != null && isShizukuReady)) &&
-            CarLifeShizukuManager.userService == null
-        ) {
+        if (shouldApplyShizukuCutout && CarLifeShizukuManager.userService == null) {
             CarLifeShizukuManager.bindUserServiceIfReady(applicationContext)
         }
 
@@ -2071,14 +2047,8 @@ class BridgeForegroundService : Service() {
             CarLifeShizukuManager.setNoCutoutOverlayEnabledAsync(false)
         }
 
-        if (targetMirrorDpiOverride != null && isShizukuReady) {
-            if (CarLifeShizukuManager.userService != null) {
-                CarLifeShizukuManager.setMirrorDensityOverrideEnabledAsync(
-                    enabled = true,
-                    targetDpi = targetMirrorDpiOverride
-                )
-            }
-        } else if (CarLifeShizukuManager.mirrorDensityOverrideAppliedByBridge) {
+        // System wm density on smartphone MUST NEVER be overridden: VirtualDisplay DPI applies cleanly inside CockpitProjectionManager on next session.
+        if (CarLifeShizukuManager.mirrorDensityOverrideAppliedByBridge) {
             CarLifeShizukuManager.setMirrorDensityOverrideEnabledAsync(false)
         }
 

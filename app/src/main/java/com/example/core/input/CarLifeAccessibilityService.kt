@@ -527,6 +527,9 @@ class CarLifeAccessibilityService : AccessibilityService() {
 
     fun performRecentsAction(): Boolean = performGlobalAction(GLOBAL_ACTION_RECENTS)
 
+    fun performToggleSplitScreenAction(): Boolean =
+        runCatching { performGlobalAction(GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN) }.getOrDefault(false)
+
     /**
      * Maps Head Unit / steering wheel hard keys to Accessibility global actions.
      */

@@ -60,6 +60,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
@@ -139,6 +140,7 @@ import com.example.core.input.TouchSettingsPreferences
 import com.example.core.projection.AppMode
 import com.example.core.projection.CarLifeUiLayoutPreferences
 import com.example.core.projection.CarLifeViewportCalculator
+import com.example.core.projection.ClusterNavigationBridge
 import com.example.core.projection.CockpitMapProvider
 import com.example.core.projection.MediaProjectionTokenStore
 import com.example.core.projection.ScreenKeepAliveManager
@@ -207,6 +209,7 @@ class MainActivity : ComponentActivity() {
         TouchSettingsPreferences.init(this)
         ScreenKeepAlivePreferences.init(this)
         CarLifeUiLayoutPreferences.init(this)
+        ClusterNavigationBridge.syncFromPreferences(this)
         BridgeTelemetryBus.restoreSavedAppMode(this)
         applyNoNotchCutoutMode()
         registerUsbDetachReceiver()
@@ -1054,10 +1057,10 @@ fun CarLifeBridgeApp(
                     ),
                 verticalAlignment = Alignment.Top
             ) {
-            if (isLandscape) {
+            if (isLandscape && (effectiveSelectedTab != 0 || isMirrorOnly)) {
                 Surface(
                     modifier = Modifier
-                        .width(76.dp)
+                        .width(132.dp)
                         .fillMaxHeight(),
                     color = vw.topBarContainer,
                     shadowElevation = 0.dp
@@ -1067,7 +1070,7 @@ fun CarLifeBridgeApp(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
-                                .padding(vertical = 8.dp, horizontal = 4.dp),
+                                .padding(vertical = 8.dp, horizontal = 6.dp),
                             verticalArrangement = Arrangement.Center,
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
@@ -1082,7 +1085,7 @@ fun CarLifeBridgeApp(
                                 Spacer(modifier = Modifier.height(8.dp))
                             }
                             VwRailNavItem(
-                                label = "Подключ.",
+                                label = "Подключение",
                                 icon = Icons.Default.CheckCircle,
                                 selected = effectiveSelectedTab == 1,
                                 testTag = "nav_setup_checklist",
@@ -1142,6 +1145,8 @@ fun CarLifeBridgeApp(
                             }
                         },
                         isShizukuMode = runtimeState.appMode == AppMode.SHIZUKU_COCKPIT,
+                        selectedTab = effectiveSelectedTab,
+                        onSelectTab = { selectedTab = it },
                         modifier = Modifier.fillMaxSize()
                     )
 
@@ -1214,8 +1219,9 @@ fun CarLifeBridgeApp(
                         configuredBitrateKbps = runtimeState.configuredBitrateBps / 1_000,
                         onSelectAutoResolution = {
                             val currentBitrate = runtimeState.configuredBitrateBps
-                            val applyNextSessionOnly =
-                                runtimeState.applyResolutionOnCableConnect && runtimeState.projectionStats.isRunning
+                            val isSessionBusy = runtimeState.projectionStats.isRunning ||
+                                runtimeState.isVideoChannelReadyForStreaming ||
+                                runtimeState.transportState is UsbTransportState.Connected
                             BridgeTelemetryBus.setVideoResolutionPreference(
                                 isAuto = true,
                                 context = context
@@ -1223,34 +1229,35 @@ fun CarLifeBridgeApp(
                             val updated = BridgeTelemetryBus.runtimeState.value
                             configuredWidth = updated.configuredWidth
                             configuredHeight = updated.configuredHeight
-                            if (!applyNextSessionOnly) {
+                            if (!isSessionBusy) {
                                 CarLifeLauncherRepository.markLauncherActiveOnDisplay(
                                     displayId = updated.projectionStats.virtualDisplayId,
                                     width = updated.configuredWidth,
                                     height = updated.configuredHeight,
                                     bitrateBps = currentBitrate
                                 )
-                                val cfgIntent = Intent(context, BridgeForegroundService::class.java).apply {
-                                    action = BridgeForegroundService.ACTION_SET_VIDEO_CONFIG
-                                    putExtra(BridgeForegroundService.EXTRA_AUTO_HU_RESOLUTION, true)
-                                    putExtra(BridgeForegroundService.EXTRA_BITRATE, currentBitrate)
-                                }
-                                safeStartService(context, cfgIntent)
                             }
+                            val cfgIntent = Intent(context, BridgeForegroundService::class.java).apply {
+                                action = BridgeForegroundService.ACTION_SET_VIDEO_CONFIG
+                                putExtra(BridgeForegroundService.EXTRA_AUTO_HU_RESOLUTION, true)
+                                putExtra(BridgeForegroundService.EXTRA_BITRATE, currentBitrate)
+                            }
+                            safeStartService(context, cfgIntent)
                         },
                         onSelectResolution = { w, h ->
                             configuredWidth = w
                             configuredHeight = h
                             val currentBitrate = runtimeState.configuredBitrateBps
-                            val applyNextSessionOnly =
-                                runtimeState.applyResolutionOnCableConnect && runtimeState.projectionStats.isRunning
+                            val isSessionBusy = runtimeState.projectionStats.isRunning ||
+                                runtimeState.isVideoChannelReadyForStreaming ||
+                                runtimeState.transportState is UsbTransportState.Connected
                             BridgeTelemetryBus.setVideoResolutionPreference(
                                 isAuto = false,
                                 width = w,
                                 height = h,
                                 context = context
                             )
-                            if (!applyNextSessionOnly) {
+                            if (!isSessionBusy) {
                                 BridgeTelemetryBus.updateState {
                                     it.copy(
                                         projectionStats = it.projectionStats.copy(width = w, height = h)
@@ -1262,28 +1269,33 @@ fun CarLifeBridgeApp(
                                     height = h,
                                     bitrateBps = currentBitrate
                                 )
-                                val cfgIntent = Intent(context, BridgeForegroundService::class.java).apply {
-                                    action = BridgeForegroundService.ACTION_SET_VIDEO_CONFIG
-                                    putExtra(BridgeForegroundService.EXTRA_AUTO_HU_RESOLUTION, false)
-                                    putExtra(BridgeForegroundService.EXTRA_WIDTH, w)
-                                    putExtra(BridgeForegroundService.EXTRA_HEIGHT, h)
-                                    putExtra(BridgeForegroundService.EXTRA_BITRATE, currentBitrate)
-                                }
-                                safeStartService(context, cfgIntent)
                             }
+                            val cfgIntent = Intent(context, BridgeForegroundService::class.java).apply {
+                                action = BridgeForegroundService.ACTION_SET_VIDEO_CONFIG
+                                putExtra(BridgeForegroundService.EXTRA_AUTO_HU_RESOLUTION, false)
+                                putExtra(BridgeForegroundService.EXTRA_WIDTH, w)
+                                putExtra(BridgeForegroundService.EXTRA_HEIGHT, h)
+                                putExtra(BridgeForegroundService.EXTRA_BITRATE, currentBitrate)
+                            }
+                            safeStartService(context, cfgIntent)
                         },
                         onSelectBitrate = { kbps ->
                             configuredBitrateKbps = kbps
                             val bps = kbps * 1_000
                             val w = runtimeState.configuredWidth
                             val h = runtimeState.configuredHeight
+                            val isSessionBusy = runtimeState.projectionStats.isRunning ||
+                                runtimeState.isVideoChannelReadyForStreaming ||
+                                runtimeState.transportState is UsbTransportState.Connected
                             BridgeTelemetryBus.setBitratePreference(bps, context)
-                            CarLifeLauncherRepository.markLauncherActiveOnDisplay(
-                                displayId = runtimeState.projectionStats.virtualDisplayId,
-                                width = w,
-                                height = h,
-                                bitrateBps = bps
-                            )
+                            if (!isSessionBusy) {
+                                CarLifeLauncherRepository.markLauncherActiveOnDisplay(
+                                    displayId = runtimeState.projectionStats.virtualDisplayId,
+                                    width = w,
+                                    height = h,
+                                    bitrateBps = bps
+                                )
+                            }
                             val cfgIntent = Intent(context, BridgeForegroundService::class.java).apply {
                                 action = BridgeForegroundService.ACTION_SET_VIDEO_CONFIG
                                 putExtra(BridgeForegroundService.EXTRA_AUTO_HU_RESOLUTION, runtimeState.isAutoHuResolution)
@@ -1604,12 +1616,13 @@ private fun VwRailNavItem(
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall.copy(
-                fontSize = 10.sp,
+                fontSize = 11.5.sp,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
             ),
             color = contentColor,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            softWrap = false,
+            overflow = TextOverflow.Clip
         )
         Spacer(modifier = Modifier.height(3.dp))
         Box(
@@ -2128,7 +2141,7 @@ private fun OnboardingChecklistScreen(
                         Text(
                             text = "Подключение USB-кабеля к ГУ автомобиля",
                             style = MaterialTheme.typography.titleMedium,
-                            color = if (step6Active) colorScheme.onSurface else vw.textMuted,
+                            color = if (step6Active) colorScheme.onSurface else colorScheme.onSurfaceVariant,
                             modifier = Modifier.weight(1f)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
@@ -2155,7 +2168,7 @@ private fun OnboardingChecklistScreen(
                     Text(
                         text = "Статус канала: ${runtimeState.lastProtocolEvent}",
                         style = MaterialTheme.typography.labelSmall.tabular(),
-                        color = if (step6Active) vw.accentBlue else vw.textMuted
+                        color = if (step6Active) vw.accentBlue else colorScheme.onSurfaceVariant
                     )
 
                     Row(
@@ -2532,7 +2545,7 @@ private fun PermissionChecklistItemRow(
     val vw = MaterialTheme.vwColors
     val indicatorColor = when {
         granted -> vw.statusActiveDot
-        relevance == RequirementRelevance.NOT_NEEDED -> vw.textMuted
+        relevance == RequirementRelevance.NOT_NEEDED -> colorScheme.onSurfaceVariant
         useWaitingToneWhenMissing -> vw.statusWaitingDot
         else -> colorScheme.error
     }
@@ -2796,7 +2809,8 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .widthIn(max = 680.dp),
+            .widthIn(max = 680.dp)
+            .testTag("settings_list"),
         contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -3010,7 +3024,7 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
                             Text(
                                 text = "INIT: ${audioStats.sentInitPackets} • PCM: ${audioStats.sentPcmPackets} пак. (${audioStats.sentPcmBytes / 1024} КБ) • Тишина пропущена: ${audioStats.skippedSilentPackets}",
                                 style = MaterialTheme.typography.labelSmall.tabular(),
-                                color = vw.textMuted
+                                color = colorScheme.onSurfaceVariant
                             )
                         }
                     }
@@ -3885,19 +3899,125 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
                         }
                     }
 
-                    Surface(
-                        color = colorScheme.surfaceVariant,
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, colorScheme.outline)
+                    // Стандартное разделение экрана Samsung (Multi-Window)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(colorScheme.background)
+                            .border(1.dp, colorScheme.outline, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "Запуск в разделении экрана Samsung",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = colorScheme.onSurface
+                                )
+                                Text(
+                                    text = if (uiLayoutConfig.samsungSplitScreenLaunchEnabled) {
+                                        "Вкл — приложения запускаются через стандартный Multi-Window Samsung (рядом с текущим или выбранным вторым приложением)"
+                                    } else {
+                                        "Выкл — обычный запуск выбранного приложения на экран"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = uiLayoutConfig.samsungSplitScreenLaunchEnabled,
+                                onCheckedChange = { enabled ->
+                                    CarLifeUiLayoutPreferences.setSamsungSplitScreenLaunchEnabled(context, enabled)
+                                    notifyServiceConfigChanged()
+                                },
+                                modifier = Modifier.testTag("samsung_split_screen_switch"),
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = colorScheme.onPrimary,
+                                    checkedTrackColor = colorScheme.primary,
+                                    uncheckedThumbColor = colorScheme.onSurfaceVariant,
+                                    uncheckedTrackColor = colorScheme.surfaceVariant
+                                )
+                            )
+                        }
+
                         Text(
-                            text = "Раздельный экран: сохранение, переименование, удаление и запуск пар («2ГИС + Медиа», «2ГИС + YouTube») доступны прямо в меню кокпита без дополнительной боковой панели.",
+                            text = "Второе окно (стандартная пара Samsung):",
                             style = MaterialTheme.typography.labelSmall,
-                            color = vw.onInfoContainer,
+                            color = colorScheme.onSurfaceVariant
+                        )
+
+                        val secondAppChoices = listOf(
+                            "" to "Рядом с JETTA Connect",
+                            "ru.dublgis.dgismobile" to "2ГИС",
+                            "ru.yandex.yandexmaps" to "Яндекс Карты",
+                            "com.google.android.youtube" to "YouTube",
+                            "ru.yandex.music" to "Яндекс Музыка",
+                            "com.spotify.music" to "Spotify"
+                        )
+                        LazyRow(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp)
-                        )
+                                .testTag("samsung_split_second_app_row"),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            items(secondAppChoices) { (pkg, label) ->
+                                val selected = uiLayoutConfig.samsungSplitSecondPackage == pkg
+                                Surface(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            CarLifeUiLayoutPreferences.setSamsungSplitSecondPackage(context, pkg)
+                                            notifyServiceConfigChanged()
+                                        }
+                                        .testTag("samsung_split_second_${if (pkg.isBlank()) "current" else pkg}"),
+                                    color = if (selected) colorScheme.primary else colorScheme.surfaceVariant,
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (selected) colorScheme.primary else colorScheme.outline
+                                    )
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                                        ),
+                                        color = if (selected) colorScheme.onPrimary else colorScheme.onSurface,
+                                        maxLines = 1,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                CarLifeLauncherRepository.triggerSamsungStandardSplitFromSettings(
+                                    context = context,
+                                    secondPackage = uiLayoutConfig.samsungSplitSecondPackage
+                                )
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("samsung_split_now_btn"),
+                            shape = RoundedCornerShape(9.dp)
+                        ) {
+                            Text(
+                                text = "Открыть разделение экрана Samsung сейчас",
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
                     }
 
                     // Переключатель «Оформление»: Авто | Светлая | Тёмная
@@ -4134,6 +4254,141 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
                                 uncheckedTrackColor = colorScheme.surfaceVariant
                             )
                         )
+                    }
+                }
+            }
+        }
+
+        item {
+            val clusterNavStatus by ClusterNavigationBridge.status.collectAsStateWithLifecycle()
+            LaunchedEffect(Unit) {
+                ClusterNavigationBridge.syncFromPreferences(context)
+            }
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("cluster_navigation_settings_card"),
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = colorScheme.surface),
+                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                border = BorderStroke(1.dp, colorScheme.outline)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Вывод навигации на приборную панель",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Экспериментально • В оригинальном CarLife передача на приборку отсутствует",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        VwStatusBadge(
+                            label = if (uiLayoutConfig.clusterNavigationOutputEnabled) {
+                                if (clusterNavStatus.channelAvailable) "МОСТ ГОТОВ" else "ВКЛ (БЕЗ СБОЯ)"
+                            } else {
+                                "ВЫКЛ"
+                            },
+                            tone = if (uiLayoutConfig.clusterNavigationOutputEnabled && clusterNavStatus.channelAvailable) {
+                                VwBadgeTone.ACTIVE
+                            } else {
+                                VwBadgeTone.WAITING
+                            }
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(colorScheme.background)
+                            .border(1.dp, colorScheme.outline, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "Вывод навигации на приборную панель (эксперимент)",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colorScheme.onSurface
+                            )
+                            Text(
+                                text = if (uiLayoutConfig.clusterNavigationOutputEnabled) {
+                                    "Вкл — краткие подсказки 2ГИС / Яндекс передаются только при доступном системном Intent-канале; видео, звук и тач не затрагиваются"
+                                } else {
+                                    "Выкл (по умолчанию) — никакие действия для вывода на приборку не выполняются"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = uiLayoutConfig.clusterNavigationOutputEnabled,
+                            onCheckedChange = { enabled ->
+                                ClusterNavigationBridge.setEnabled(context, enabled)
+                            },
+                            modifier = Modifier.testTag("cluster_navigation_output_switch"),
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = colorScheme.onPrimary,
+                                checkedTrackColor = colorScheme.primary,
+                                uncheckedThumbColor = colorScheme.onSurfaceVariant,
+                                uncheckedTrackColor = colorScheme.surfaceVariant
+                            )
+                        )
+                    }
+
+                    Surface(
+                        color = colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, colorScheme.outline)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Text(
+                                text = "Канал приборки: ${clusterNavStatus.channelLabel}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colorScheme.onSurface,
+                                modifier = Modifier.testTag("cluster_navigation_channel_label")
+                            )
+                            Text(
+                                text = clusterNavStatus.lastStatusDetail,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colorScheme.onSurfaceVariant,
+                                modifier = Modifier.testTag("cluster_navigation_status_detail")
+                            )
+                            clusterNavStatus.lastManeuverSummary?.let { summary ->
+                                Text(
+                                    text = "Последняя подсказка: $summary",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = vw.accentBlue
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -4740,7 +4995,7 @@ private fun MetricPill(
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            color = vw.textMuted
+            color = colorScheme.onSurfaceVariant
         )
         Spacer(modifier = Modifier.height(2.dp))
         Text(
@@ -4810,7 +5065,7 @@ private fun ChannelMultiplexerGrid(
                                 Text(
                                     text = "${channel.headerSizeBytes}B HDR",
                                     style = MaterialTheme.typography.labelSmall.tabular(),
-                                    color = vw.textMuted
+                                    color = colorScheme.onSurfaceVariant
                                 )
                             }
                             Spacer(modifier = Modifier.height(2.dp))
@@ -4873,7 +5128,7 @@ private fun PacketLogItemCard(entry: PacketLogEntry) {
                 Text(
                     text = entry.timestampFormatted,
                     style = MaterialTheme.typography.labelSmall.tabular(),
-                    color = vw.textMuted
+                    color = colorScheme.onSurfaceVariant
                 )
             }
 
@@ -4911,7 +5166,7 @@ private fun PacketLogItemCard(entry: PacketLogEntry) {
                 text = entry.hexPreview,
                 style = MaterialTheme.typography.labelSmall.tabular(),
                 fontFamily = JetBrainsMonoFamily,
-                color = vw.textMuted,
+                color = colorScheme.onSurfaceVariant,
                 modifier = Modifier.fillMaxWidth()
             )
         }

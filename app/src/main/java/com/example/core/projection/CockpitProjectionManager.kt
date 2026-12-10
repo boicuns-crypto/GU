@@ -984,6 +984,26 @@ class CockpitProjectionManager(
         return startProjection(safeWidth, safeHeight, safeFps, safeBitRate, effectiveDpi, sourceMode, targetAppMode)
     }
 
+    /**
+     * Applies layout updates (`force16by9Format`, `pinAppsWindowInCarLife`, physical screen bounds)
+     * in-place on an active projection without tearing down `MediaCodec` or `VirtualDisplay` mid-stream.
+     */
+    fun syncLiveLayoutWithoutRestart(
+        force16by9Format: Boolean,
+        pinAppsWindowInCarLife: Boolean,
+        requestSyncOnChange: Boolean
+    ) {
+        if (!isEncoding.get()) return
+        if (appMode == AppMode.MIRRORING || videoSourceMode == VideoSourceMode.SCREEN_MIRRORING) {
+            syncMirroringScaleConfig(force16by9Format)
+        } else if (appMode == AppMode.SHIZUKU_COCKPIT && !isShizukuLauncherGridVisible) {
+            mainHandler.post {
+                syncShizukuOverlaysAndTaskBounds(pinAppsWindowInCarLife, force16by9Format)
+            }
+        }
+        recalculatePhysicalScreenBounds(requestSyncOnChange = requestSyncOnChange)
+    }
+
     suspend fun startProjection(
         width: Int = 1280,
         height: Int = 720,
@@ -1015,8 +1035,8 @@ class CockpitProjectionManager(
             height = height,
             force16by9Format = layoutCfg.force16by9Format
         )
-        val safeWidth = if (resolvedWidth in 480..3840) resolvedWidth else 1280
-        val safeHeight = if (resolvedHeight in 272..2160) resolvedHeight else 720
+        var safeWidth = if (resolvedWidth in 480..3840) resolvedWidth else 1280
+        var safeHeight = if (resolvedHeight in 272..2160) resolvedHeight else 720
         val safeFps = if (frameRate in 15..60) frameRate else 30
         val safeBitRate = bitRate.coerceIn(400_000, 12_000_000)
         // Auto-select Cockpit / Shizuku VirtualDisplay DPI from HU width:
@@ -1100,7 +1120,21 @@ class CockpitProjectionManager(
         var mpErrorMessage: String? = MediaProjectionTokenStore.lastError.value
 
         return@withLock try {
-            codec = configureLowLatencyAvcEncoder(safeWidth, safeHeight, safeFps, safeBitRate)
+            codec = runCatching {
+                configureLowLatencyAvcEncoder(safeWidth, safeHeight, safeFps, safeBitRate)
+            }.getOrElse { primaryCodecErr ->
+                if (safeWidth != 1280 || safeHeight != 720) {
+                    Log.w(
+                        TAG,
+                        "Codec init failed for ${safeWidth}x${safeHeight} (${primaryCodecErr.message}); falling back safely to 1280x720"
+                    )
+                    safeWidth = 1280
+                    safeHeight = 720
+                    configureLowLatencyAvcEncoder(1280, 720, safeFps, safeBitRate)
+                } else {
+                    throw primaryCodecErr
+                }
+            }
             inputSurface = codec.createInputSurface()
             codec.start()
 
@@ -1536,10 +1570,12 @@ class CockpitProjectionManager(
             true
         } catch (t: Throwable) {
             Log.e(TAG, "Failed to initialize CockpitProjectionManager", t)
+            runCatching { fullScreenGlScaler?.release() }
+            fullScreenGlScaler = null
             runCatching { codec?.stop() }
             runCatching { codec?.release() }
             runCatching { inputSurface?.release() }
-            stopEncoderOnlyLocked()
+            stopVideoSourceLocked(stopMediaProjection = false, updateStatus = false)
             _stats.update {
                 it.copy(
                     isRunning = false,
