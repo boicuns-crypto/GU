@@ -192,6 +192,13 @@ class MainActivity : ComponentActivity() {
     private val usbDetachReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action == UsbManager.ACTION_USB_ACCESSORY_DETACHED) {
+                val usbMgr = context.getSystemService(Context.USB_SERVICE) as? UsbManager
+                val hasAccessoryListed = runCatching { usbMgr?.accessoryList?.isNotEmpty() == true }
+                    .getOrDefault(false)
+                val isBusConnected = BridgeTelemetryBus.runtimeState.value.transportState is UsbTransportState.Connected
+                if (hasAccessoryListed && isBusConnected) {
+                    return
+                }
                 cancelPendingAutoStartBroadcast()
                 restoreDefaultWindowCutoutAndBars()
                 CarLifeShizukuManager.setNoCutoutOverlayEnabledAsync(false)
@@ -358,10 +365,28 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         reapplyImmersiveBarsIfActive()
+        val runtimeNow = BridgeTelemetryBus.runtimeState.value
+        val transportNow = runtimeNow.transportState
+        val usbMgr = getSystemService(Context.USB_SERVICE) as? UsbManager
+        val listedAccessory = runCatching { usbMgr?.accessoryList?.firstOrNull() }.getOrNull()
+        if (listedAccessory != null &&
+            transportNow !is UsbTransportState.Connected &&
+            transportNow !is UsbTransportState.Connecting &&
+            transportNow !is UsbTransportState.WaitingForPermission
+        ) {
+            BridgeForegroundService.startWithAccessory(this, listedAccessory)
+            val keepAliveCfg = ScreenKeepAlivePreferences.config.value
+            if (keepAliveCfg.autoStartBroadcastOnUsb &&
+                !MediaProjectionTokenStore.hasValidToken.value &&
+                MediaProjectionTokenStore.lastError.value == null
+            ) {
+                scheduleAutoStartBroadcast(keepAliveCfg.autoStartBroadcastDelayMs)
+            }
+        }
         if (!AppEditionConfig.isMirrorOnly) {
             MediaPlayerController.refreshSessions()
             val snapshot = CarLifeShizukuManager.refreshStatus(this)
-            val appMode = BridgeTelemetryBus.runtimeState.value.appMode
+            val appMode = runtimeNow.appMode
             val cfg = ScreenKeepAlivePreferences.config.value
             val layoutCfg = CarLifeUiLayoutPreferences.config.value
             val needShizukuForMirroring = appMode == AppMode.MIRRORING &&

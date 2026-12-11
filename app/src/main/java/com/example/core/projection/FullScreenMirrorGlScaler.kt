@@ -93,6 +93,9 @@ class FullScreenMirrorGlScaler(
     var isInitialized: Boolean = false
         private set
 
+    @Volatile
+    private var hasRenderedFrame: Boolean = false
+
     private val vertexBuffer: FloatBuffer = ByteBuffer
         .allocateDirect(FULL_QUAD_COORDS.size * 4)
         .order(ByteOrder.nativeOrder())
@@ -171,57 +174,75 @@ class FullScreenMirrorGlScaler(
         scaleMode = newScaleMode
     }
 
+    fun requestRedrawLastFrame(): Boolean {
+        if (released.get() || !isInitialized || !hasRenderedFrame) return false
+        val handler = glHandler ?: return false
+        handler.post {
+            if (!released.get() && isInitialized && hasRenderedFrame) {
+                runCatching { renderCurrentOesTexture() }
+                    .onFailure { t ->
+                        Log.w(TAG, "Frame redraw error in FullScreenMirrorGlScaler: ${t.message}")
+                    }
+            }
+        }
+        return true
+    }
+
     override fun onFrameAvailable(st: SurfaceTexture?) {
         if (released.get() || !isInitialized) return
         val activeSt = surfaceTexture ?: return
         try {
             activeSt.updateTexImage()
             activeSt.getTransformMatrix(texMatrix)
-
-            val outW = targetWidth.coerceAtLeast(1)
-            val outH = targetHeight.coerceAtLeast(1)
-            val crop = when (scaleMode) {
-                MirrorVideoScaleMode.CENTER_CROP_FULLSCREEN -> computeCenterCrop1to1Rect(
-                    captureWidth = outW,
-                    captureHeight = outH,
-                    screenWidth = phoneScreenWidth,
-                    screenHeight = phoneScreenHeight
-                )
-                MirrorVideoScaleMode.FIT_NATIVE -> ActiveCropRect(0f, 0f, 1f, 1f)
-            }
-
-            GLES20.glViewport(0, 0, outW, outH)
-            GLES20.glClearColor(0f, 0f, 0f, 1f)
-            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
-
-            GLES20.glUseProgram(programId)
-
-            vertexBuffer.position(0)
-            GLES20.glVertexAttribPointer(aPositionLoc, 2, GLES20.GL_FLOAT, false, STRIDE_BYTES, vertexBuffer)
-            GLES20.glEnableVertexAttribArray(aPositionLoc)
-
-            vertexBuffer.position(2)
-            GLES20.glVertexAttribPointer(aTexCoordLoc, 2, GLES20.GL_FLOAT, false, STRIDE_BYTES, vertexBuffer)
-            GLES20.glEnableVertexAttribArray(aTexCoordLoc)
-
-            GLES20.glUniformMatrix4fv(uTexMatrixLoc, 1, false, texMatrix, 0)
-            GLES20.glUniform4f(
-                uCropRectLoc,
-                crop.uOffset,
-                crop.vOffset,
-                crop.uScale,
-                crop.vScale
-            )
-
-            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTextureId)
-
-            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
-
-            EGL14.eglSwapBuffers(eglDisplay, eglSurface)
+            hasRenderedFrame = true
+            renderCurrentOesTexture()
         } catch (t: Throwable) {
             Log.w(TAG, "Frame render error in FullScreenMirrorGlScaler: ${t.message}")
         }
+    }
+
+    private fun renderCurrentOesTexture() {
+        val outW = targetWidth.coerceAtLeast(1)
+        val outH = targetHeight.coerceAtLeast(1)
+        val crop = when (scaleMode) {
+            MirrorVideoScaleMode.CENTER_CROP_FULLSCREEN -> computeCenterCrop1to1Rect(
+                captureWidth = outW,
+                captureHeight = outH,
+                screenWidth = phoneScreenWidth,
+                screenHeight = phoneScreenHeight
+            )
+            MirrorVideoScaleMode.FIT_NATIVE -> ActiveCropRect(0f, 0f, 1f, 1f)
+        }
+
+        GLES20.glViewport(0, 0, outW, outH)
+        GLES20.glClearColor(0f, 0f, 0f, 1f)
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+
+        GLES20.glUseProgram(programId)
+
+        vertexBuffer.position(0)
+        GLES20.glVertexAttribPointer(aPositionLoc, 2, GLES20.GL_FLOAT, false, STRIDE_BYTES, vertexBuffer)
+        GLES20.glEnableVertexAttribArray(aPositionLoc)
+
+        vertexBuffer.position(2)
+        GLES20.glVertexAttribPointer(aTexCoordLoc, 2, GLES20.GL_FLOAT, false, STRIDE_BYTES, vertexBuffer)
+        GLES20.glEnableVertexAttribArray(aTexCoordLoc)
+
+        GLES20.glUniformMatrix4fv(uTexMatrixLoc, 1, false, texMatrix, 0)
+        GLES20.glUniform4f(
+            uCropRectLoc,
+            crop.uOffset,
+            crop.vOffset,
+            crop.uScale,
+            crop.vScale
+        )
+
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTextureId)
+
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+
+        EGL14.eglSwapBuffers(eglDisplay, eglSurface)
     }
 
     fun release() {

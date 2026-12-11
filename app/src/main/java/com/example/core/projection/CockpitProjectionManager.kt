@@ -901,6 +901,9 @@ class CockpitProjectionManager(
     @Volatile
     private var lastCodecFrameElapsedMs: Long = 0L
 
+    @Volatile
+    private var lastLiveOutputElapsedMs: Long = 0L
+
     private val lastDownTime = AtomicLong(0L)
 
     private val _stats = MutableStateFlow(ProjectionPipelineStats())
@@ -910,6 +913,8 @@ class CockpitProjectionManager(
         if (!ready) {
             isVideoChannelReadyForStreaming = false
             awaitingFirstIdrAfterGateOpen.set(true)
+            syncPulseJob?.cancel()
+            syncPulseJob = null
         } else {
             awaitingFirstIdrAfterGateOpen.set(true)
             isVideoChannelReadyForStreaming = true
@@ -917,6 +922,7 @@ class CockpitProjectionManager(
     }
 
     private var presentationRefreshJob: Job? = null
+    private var syncPulseJob: Job? = null
 
     /**
      * Stops ONLY the active video encoder, canvas feeder, presentation, and virtual display
@@ -964,8 +970,22 @@ class CockpitProjectionManager(
             val needsFreshMpAttach = usesMpSource &&
                 !current.usingMediaProjection &&
                 (MediaProjectionTokenStore.hasPendingToken.value || mediaProjection != null)
+            val drainAlive = encoderDrainJob?.isActive == true
+            val surfaceAlive = encoderInputSurface?.isValid == true
+            val canvasAliveIfNeeded = (sourceMode != VideoSourceMode.CANVAS_TEST_CARD && current.usingMediaProjection) ||
+                (canvasFeederJob?.isActive == true)
+            val vdAliveIfMp = !current.usingMediaProjection ||
+                (virtualDisplay != null && virtualDisplay?.display?.isValid != false && mediaProjection != null)
+            val glAliveIfPresent = fullScreenGlScaler?.let {
+                it.isInitialized && it.captureSurface?.isValid == true
+            } ?: true
             val active = isEncoding.get() &&
                 mediaCodec != null &&
+                drainAlive &&
+                surfaceAlive &&
+                canvasAliveIfNeeded &&
+                vdAliveIfMp &&
+                glAliveIfPresent &&
                 !needsFreshMpAttach &&
                 current.appMode == targetAppMode &&
                 current.videoSourceMode == sourceMode &&
@@ -2197,12 +2217,14 @@ class CockpitProjectionManager(
      *    ONE combined `0x0002` packet (`cachedSpsPps + idrBytes`) per `VideoOutputThread.smali`.
      */
     fun unlockVideoChannelAndRequestSyncFrame() {
+        val gateOpenElapsed = SystemClock.elapsedRealtime()
         awaitingFirstIdrAfterGateOpen.set(true)
-        lastCodecFrameElapsedMs = SystemClock.elapsedRealtime()
+        lastCodecFrameElapsedMs = gateOpenElapsed
         isVideoChannelReadyForStreaming = true
         mainHandler.post {
             cockpitPresentation?.window?.decorView?.postInvalidate()
         }
+        fullScreenGlScaler?.requestRedrawLastFrame()
 
         val codec = mediaCodec ?: return
         runCatching {
@@ -2222,6 +2244,21 @@ class CockpitProjectionManager(
                 idrBytes = idr,
                 timestampMs = tsMs
             )
+        }
+
+        // Nudge static displays / GL scaler if no fresh live encoded frame follows gate open.
+        syncPulseJob?.cancel()
+        syncPulseJob = externalScope.launch {
+            for (waitMs in longArrayOf(250L, 450L)) {
+                delay(waitMs)
+                if (!isActive || !isVideoChannelReadyForStreaming || !isEncoding.get()) break
+                if (lastLiveOutputElapsedMs >= gateOpenElapsed) break
+                mainHandler.post {
+                    cockpitPresentation?.window?.decorView?.postInvalidate()
+                }
+                fullScreenGlScaler?.requestRedrawLastFrame()
+                requestEncoderSyncFrameOnly()
+            }
         }
     }
 
@@ -2946,6 +2983,8 @@ class CockpitProjectionManager(
 
     private suspend fun stopEncoderOnlyLocked() {
         isEncoding.set(false)
+        syncPulseJob?.cancel()
+        syncPulseJob = null
         presentationRefreshJob?.cancel()
         presentationRefreshJob = null
         val feeder = canvasFeederJob
@@ -3411,7 +3450,9 @@ class CockpitProjectionManager(
                             if (containsIdrNal) {
                                 fpsWindowFrames++
                                 fpsWindowIdrs++
-                                lastCodecFrameElapsedMs = SystemClock.elapsedRealtime()
+                                val nowLiveMs = SystemClock.elapsedRealtime()
+                                lastCodecFrameElapsedMs = nowLiveMs
+                                lastLiveOutputElapsedMs = nowLiveMs
                                 awaitingFirstIdrAfterGateOpen.set(false)
                                 if (pendingSliceFrames > 0L) {
                                     val flushFrames = pendingSliceFrames
@@ -3432,7 +3473,9 @@ class CockpitProjectionManager(
                                 )
                             } else if (!awaitingFirstIdrAfterGateOpen.get()) {
                                 fpsWindowFrames++
-                                lastCodecFrameElapsedMs = SystemClock.elapsedRealtime()
+                                val nowLiveMs = SystemClock.elapsedRealtime()
+                                lastCodecFrameElapsedMs = nowLiveMs
+                                lastLiveOutputElapsedMs = nowLiveMs
                                 // Regular P-frame (Slice): send as-is in ONE packet without splitting
                                 val slicePacket = CarLifeFrameCodec.ensureAnnexBStartCode(rawNal)
                                 onEncodedVideoNal(slicePacket, timestampMs, false)
@@ -3463,6 +3506,11 @@ class CockpitProjectionManager(
             throw ce
         } catch (t: Throwable) {
             Log.w(TAG, "Hardware H.264 encoder drain loop ended: ${t.message}")
+        } finally {
+            if (mediaCodec === codec && isEncoding.compareAndSet(true, false)) {
+                Log.w(TAG, "Hardware H.264 encoder drain loop exited unexpectedly; marking pipeline inactive for recovery")
+                _stats.update { it.copy(isRunning = false) }
+            }
         }
     }
 

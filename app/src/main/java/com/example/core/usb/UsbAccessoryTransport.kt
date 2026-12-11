@@ -10,6 +10,7 @@ import android.hardware.usb.UsbManager
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.Process
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.example.protocol.carlife.CarLifeChannel
@@ -22,19 +23,22 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.nio.channels.FileChannel
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -46,6 +50,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Snapshot of the USB AOA Accessory metadata negotiated with the Jetta VS7 (MQB) Head Unit.
@@ -96,7 +101,8 @@ sealed interface UsbTransportState {
 class UsbAccessoryTransport(
     context: Context,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    private val externalScope: CoroutineScope = CoroutineScope(SupervisorJob() + ioDispatcher)
+    private val externalScope: CoroutineScope = CoroutineScope(SupervisorJob() + ioDispatcher),
+    private val openRetryDelaysMs: LongArray = DEFAULT_OPEN_RETRY_DELAYS_MS
 ) {
     private val appContext = context.applicationContext
     private val usbManager: UsbManager =
@@ -105,12 +111,20 @@ class UsbAccessoryTransport(
     private val lifecycleMutex = Mutex()
     private val isReceiverRegistered = AtomicBoolean(false)
     private val writerRunning = AtomicBoolean(false)
+    private val sessionGeneration = AtomicLong(0L)
+
+    @Volatile
+    private var activeSessionId: Long = 0L
+
+    @Volatile
+    private var activeSessionOpenedElapsedMs: Long = -1L
+
+    @Volatile
+    private var lastConnectedEpochMs: Long = 0L
 
     private var parcelFd: ParcelFileDescriptor? = null
     private var fileInputStream: FileInputStream? = null
     private var fileOutputStream: FileOutputStream? = null
-    private var inChannel: FileChannel? = null
-    private var outChannel: FileChannel? = null
     private var activeAccessory: UsbAccessory? = null
 
     private var readJob: Job? = null
@@ -130,6 +144,9 @@ class UsbAccessoryTransport(
 
     val videoQueueDepth: Int
         get() = outgoingQueue.videoSize
+
+    val currentSessionId: Long
+        get() = activeSessionId
 
     private val _state = MutableStateFlow<UsbTransportState>(UsbTransportState.Disconnected)
     val state: StateFlow<UsbTransportState> = _state.asStateFlow()
@@ -171,9 +188,42 @@ class UsbAccessoryTransport(
 
                 UsbManager.ACTION_USB_ACCESSORY_DETACHED -> {
                     val detached = extractAccessoryFromIntent(intent)
-                    if (detached == null || detached == activeAccessory) {
-                        Log.i(TAG, "USB AOA accessory detached from Head Unit")
-                        externalScope.launch { closeSession("USB cable / Head Unit disconnected") }
+                    val snapshotSessionId = activeSessionId
+                    val snapshotOpenedElapsed = activeSessionOpenedElapsedMs
+                    val snapshotAccessory = activeAccessory
+                    if (snapshotSessionId != 0L && (detached == null || detached == snapshotAccessory)) {
+                        val elapsedSinceOpen = SystemClock.elapsedRealtime() - snapshotOpenedElapsed
+                        val accessoryStillPresent = detached != null &&
+                            runCatching { usbManager.accessoryList?.any { it == detached } == true }
+                                .getOrDefault(false)
+                        if (snapshotOpenedElapsed >= 0L &&
+                            elapsedSinceOpen in 0L until STALE_DETACH_GUARD_MS &&
+                            accessoryStillPresent
+                        ) {
+                            Log.w(
+                                TAG,
+                                "Ignoring stale DETACHED broadcast (${elapsedSinceOpen}ms after open; accessory still present)"
+                            )
+                            return
+                        }
+                        Log.i(TAG, "USB AOA accessory detached from Head Unit (session=$snapshotSessionId)")
+                        externalScope.launch {
+                            closeSession(
+                                reason = "USB cable / Head Unit disconnected",
+                                expectedSessionId = snapshotSessionId
+                            )
+                        }
+                    } else if (snapshotSessionId == 0L && _state.value !is UsbTransportState.Disconnected) {
+                        val anyPresent = runCatching { usbManager.accessoryList?.isNotEmpty() == true }
+                            .getOrDefault(false)
+                        if (!anyPresent) {
+                            externalScope.launch {
+                                closeSession(
+                                    reason = "USB cable detached while idle",
+                                    expectedSessionId = 0L
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -185,9 +235,12 @@ class UsbAccessoryTransport(
     }
 
     fun findCarLifeAccessory(): UsbAccessory? {
-        val list = usbManager.accessoryList ?: return null
+        val list = runCatching { usbManager.accessoryList }.getOrNull() ?: return null
         return list.firstOrNull { isCarLifeCompatible(it) } ?: list.firstOrNull()
     }
+
+    fun hasAccessoryPermission(accessory: UsbAccessory): Boolean =
+        runCatching { usbManager.hasPermission(accessory) }.getOrDefault(false)
 
     fun isCarLifeCompatible(accessory: UsbAccessory): Boolean {
         val manufacturer = accessory.manufacturer.orEmpty().trim()
@@ -197,14 +250,49 @@ class UsbAccessoryTransport(
         return matchesManufacturer || matchesModel
     }
 
-    suspend fun connect(accessory: UsbAccessory? = findCarLifeAccessory()): Boolean {
+    internal fun isSessionHealthyLocked(): Boolean {
+        return activeSessionId != 0L &&
+            _state.value is UsbTransportState.Connected &&
+            parcelFd != null &&
+            writerRunning.get() &&
+            readJob?.isActive == true &&
+            writerThread?.isAlive == true
+    }
+
+    suspend fun connect(
+        accessory: UsbAccessory? = findCarLifeAccessory(),
+        forceReopen: Boolean = false
+    ): Boolean {
         registerUsbReceiverIfNeeded()
         val target = accessory ?: run {
-            _state.value = UsbTransportState.Error(
-                reason = "No USB AOA Accessory detected on Type-C port (Connect Jetta VS7 Head Unit)",
-                recoverable = true
-            )
+            lifecycleMutex.withLock {
+                if (isSessionHealthyLocked() && !forceReopen) {
+                    return true
+                }
+                closeResourcesLocked()
+                _state.value = UsbTransportState.Error(
+                    reason = "No USB AOA Accessory detected on Type-C port (Connect Jetta VS7 Head Unit)",
+                    recoverable = true
+                )
+            }
             return false
+        }
+
+        val shouldSkipReopen = lifecycleMutex.withLock {
+            if (!isSessionHealthyLocked() || activeAccessory != target) {
+                false
+            } else if (!forceReopen) {
+                true
+            } else {
+                // Avoid tearing down an identical session that was just opened by the other
+                // discovery path (e.g., background USB watcher vs MainActivity.onNewIntent).
+                val ageMs = SystemClock.elapsedRealtime() - activeSessionOpenedElapsedMs
+                ageMs in 0L until REOPEN_COOLDOWN_MS
+            }
+        }
+        if (shouldSkipReopen) {
+            Log.d(TAG, "USB AOA session already open and healthy (session=$activeSessionId); skipping redundant open")
+            return true
         }
 
         if (!usbManager.hasPermission(target)) {
@@ -223,27 +311,43 @@ class UsbAccessoryTransport(
         val info = UsbAccessoryInfo.from(accessory)
         _state.value = UsbTransportState.Connecting(info)
 
-        val pfd = withContext(ioDispatcher) {
-            runCatching { usbManager.openAccessory(accessory) }.getOrNull()
+        var pfd: ParcelFileDescriptor? = null
+        val delays = if (openRetryDelaysMs.isEmpty()) longArrayOf(0L) else openRetryDelaysMs
+        for ((attemptIdx, delayMs) in delays.withIndex()) {
+            if (delayMs > 0L) {
+                delay(delayMs)
+            }
+            if (!coroutineContext.isActive || !usbManager.hasPermission(accessory)) {
+                break
+            }
+            pfd = withContext(ioDispatcher) {
+                runCatching { usbManager.openAccessory(accessory) }.getOrNull()
+            }
+            if (pfd != null) break
+            Log.w(
+                TAG,
+                "UsbManager.openAccessory() returned null (attempt ${attemptIdx + 1}/${delays.size}) for ${info.manufacturer}/${info.model}"
+            )
         }
 
         if (pfd == null) {
             val msg = "UsbManager.openAccessory() returned null for ${info.manufacturer}/${info.model}"
             Log.e(TAG, msg)
             _state.value = UsbTransportState.Error(reason = msg, recoverable = true)
-            return false
+            return@withLock false
         }
 
         val rawFd = pfd.fileDescriptor
         val fis = FileInputStream(rawFd)
         val fos = FileOutputStream(rawFd)
+        val newSessionId = sessionGeneration.incrementAndGet()
 
         parcelFd = pfd
         fileInputStream = fis
         fileOutputStream = fos
-        inChannel = fis.channel
-        outChannel = fos.channel
         activeAccessory = accessory
+        activeSessionId = newSessionId
+        activeSessionOpenedElapsedMs = SystemClock.elapsedRealtime()
 
         val writeQueue = CarLifeUsbWriteQueue(
             maxVideoFrames = MAX_QUEUED_VIDEO_FRAMES,
@@ -253,27 +357,30 @@ class UsbAccessoryTransport(
         writerRunning.set(true)
 
         val fdNum = runCatching { pfd.fd }.getOrDefault(-1)
+        val nowEpoch = System.currentTimeMillis()
+        val monotonicConnectedAt = maxOf(nowEpoch, lastConnectedEpochMs + 1L)
+        lastConnectedEpochMs = monotonicConnectedAt
         _state.value = UsbTransportState.Connected(
             accessory = info,
             fdNumber = fdNum,
-            connectedAtEpochMs = System.currentTimeMillis()
+            connectedAtEpochMs = monotonicConnectedAt
         )
-        Log.i(TAG, "Opened CarLife Direct-IO USB AOA session: ${info.manufacturer} ${info.model} (fd=$fdNum)")
+        Log.i(TAG, "Opened CarLife Direct-IO USB AOA session #$newSessionId: ${info.manufacturer} ${info.model} (fd=$fdNum)")
 
         readJob = externalScope.launch(ioDispatcher) {
-            runDirectReadLoop(fis)
+            runDirectReadLoop(fis, newSessionId)
         }
         writerThread = Thread({
             runCatching {
                 Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
             }
-            runDedicatedUsbWriterLoop(fos, writeQueue)
-        }, "CarLifeUsbWriterThread").apply {
+            runDedicatedUsbWriterLoop(fos, writeQueue, newSessionId)
+        }, "CarLifeUsbWriter-$newSessionId").apply {
             isDaemon = true
             priority = Thread.MAX_PRIORITY
             start()
         }
-        return true
+        return@withLock true
     }
 
     /**
@@ -351,12 +458,15 @@ class UsbAccessoryTransport(
      * coalesced or fragmented packets in [CarLifeStreamAssembler] strictly by `8 + payloadLen`
      * (Control `0x0001` / Touch `0x0006`) and `12 + payloadLen` (Video/Audio `0x0002..0x0005`).
      */
-    private suspend fun CoroutineScope.runDirectReadLoop(fis: FileInputStream) {
+    private suspend fun CoroutineScope.runDirectReadLoop(
+        fis: FileInputStream,
+        sessionId: Long
+    ) {
         val readBuffer = ByteArray(MAX_AOA_WRITE_SIZE)
         val streamAssembler = CarLifeStreamAssembler(initialCapacity = 65_536)
 
         try {
-            while (isActive) {
+            while (isActive && activeSessionId == sessionId) {
                 val bytesRead = fis.read(readBuffer, 0, MAX_AOA_WRITE_SIZE)
                 if (bytesRead < 0) {
                     throw EOFException("USB AOA input stream reached EOF")
@@ -492,17 +602,23 @@ class UsbAccessoryTransport(
         } catch (ce: CancellationException) {
             throw ce
         } catch (ioe: IOException) {
-            Log.w(TAG, "USB AOA bulk IN stream terminated: ${ioe.message}")
-            if (isActive) {
+            Log.w(TAG, "USB AOA bulk IN stream terminated (session=$sessionId): ${ioe.message}")
+            if (isActive && activeSessionId == sessionId) {
                 externalScope.launch {
-                    closeSession("Head Unit stream closed (${ioe.javaClass.simpleName}: ${ioe.message})")
+                    closeSession(
+                        reason = "Head Unit stream closed (${ioe.javaClass.simpleName}: ${ioe.message})",
+                        expectedSessionId = sessionId
+                    )
                 }
             }
         } catch (t: Throwable) {
-            Log.e(TAG, "Unexpected error in USB AOA read loop", t)
-            if (isActive) {
+            Log.e(TAG, "Unexpected error in USB AOA read loop (session=$sessionId)", t)
+            if (isActive && activeSessionId == sessionId) {
                 externalScope.launch {
-                    closeSession("Fatal transport error: ${t.message}")
+                    closeSession(
+                        reason = "Fatal transport error: ${t.message}",
+                        expectedSessionId = sessionId
+                    )
                 }
             }
         }
@@ -515,13 +631,14 @@ class UsbAccessoryTransport(
      */
     private fun runDedicatedUsbWriterLoop(
         fos: FileOutputStream,
-        queue: CarLifeUsbWriteQueue
+        queue: CarLifeUsbWriteQueue,
+        sessionId: Long
     ) {
         val chunkScratch = ByteArray(MAX_AOA_WRITE_SIZE)
         try {
-            while (writerRunning.get() && !Thread.currentThread().isInterrupted) {
+            while (writerRunning.get() && activeSessionId == sessionId && !Thread.currentThread().isInterrupted) {
                 val frame = queue.take()
-                if (!writerRunning.get()) break
+                if (!writerRunning.get() || activeSessionId != sessionId) break
                 writeFrameChunked16K(fos, frame, chunkScratch)
                 _txFrames.incrementAndGet()
                 _txBytes.addAndGet(frame.totalFrameBytes.toLong())
@@ -529,24 +646,46 @@ class UsbAccessoryTransport(
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
         } catch (ioe: IOException) {
-            Log.w(TAG, "USB AOA bulk OUT stream terminated: ${ioe.message}")
-            if (writerRunning.get()) {
+            Log.w(TAG, "USB AOA bulk OUT stream terminated (session=$sessionId): ${ioe.message}")
+            if (writerRunning.get() && activeSessionId == sessionId) {
                 externalScope.launch {
-                    closeSession("USB bulk OUT write error: ${ioe.message}")
+                    closeSession(
+                        reason = "USB bulk OUT write error: ${ioe.message}",
+                        expectedSessionId = sessionId
+                    )
                 }
             }
         } catch (t: Throwable) {
-            Log.e(TAG, "Unexpected error in USB writer thread: ${t.message}", t)
-            if (writerRunning.get()) {
+            Log.e(TAG, "Unexpected error in USB writer thread (session=$sessionId): ${t.message}", t)
+            if (writerRunning.get() && activeSessionId == sessionId) {
                 externalScope.launch {
-                    closeSession("USB writer error: ${t.message}")
+                    closeSession(
+                        reason = "USB writer error: ${t.message}",
+                        expectedSessionId = sessionId
+                    )
                 }
             }
         }
     }
 
-    suspend fun closeSession(reason: String = "Session closed by user") {
+    suspend fun closeSession(
+        reason: String = "Session closed by user",
+        expectedSessionId: Long? = null
+    ) {
         lifecycleMutex.withLock {
+            if (expectedSessionId != null && activeSessionId != expectedSessionId) {
+                Log.d(
+                    TAG,
+                    "Ignoring stale closeSession(expected=$expectedSessionId, current=$activeSessionId): $reason"
+                )
+                return@withLock
+            }
+            val alreadyIdle = activeSessionId == 0L &&
+                parcelFd == null &&
+                _state.value is UsbTransportState.Disconnected
+            if (alreadyIdle) {
+                return@withLock
+            }
             closeResourcesLocked()
             _state.value = UsbTransportState.Disconnected
             Log.i(TAG, "USB AOA session closed: $reason")
@@ -560,27 +699,48 @@ class UsbAccessoryTransport(
         }
     }
 
-    private fun closeResourcesLocked() {
+    /**
+     * Releases the active `/dev/usb_accessory` file descriptor and joins reader/writer workers
+     * BEFORE returning so Linux `f_accessory` clears `open_excl` (`acc_release`) prior to any
+     * subsequent `usbManager.openAccessory()` call on replug.
+     */
+    private suspend fun closeResourcesLocked() {
+        activeSessionId = 0L
+        activeSessionOpenedElapsedMs = -1L
         writerRunning.set(false)
-        readJob?.cancel()
+
+        val prevReadJob = readJob
         readJob = null
-
-        writerThread?.interrupt()
+        val prevWriterThread = writerThread
         writerThread = null
-        outgoingQueue.clear()
+        val prevQueue = outgoingQueue
+        val prevPfd = parcelFd
+        val prevFis = fileInputStream
+        val prevFos = fileOutputStream
 
-        runCatching { inChannel?.close() }
-        runCatching { outChannel?.close() }
-        runCatching { fileInputStream?.close() }
-        runCatching { fileOutputStream?.close() }
-        runCatching { parcelFd?.close() }
-
-        inChannel = null
-        outChannel = null
+        parcelFd = null
         fileInputStream = null
         fileOutputStream = null
-        parcelFd = null
         activeAccessory = null
+
+        prevQueue.clear()
+        prevReadJob?.cancel()
+        prevWriterThread?.interrupt()
+
+        withContext(NonCancellable + ioDispatcher) {
+            // Closing ParcelFileDescriptor first signals blocked acc_read/acc_write syscalls via IoBridge.
+            runCatching { prevPfd?.close() }
+            runCatching { prevFis?.close() }
+            runCatching { prevFos?.close() }
+            withTimeoutOrNull(450L) {
+                prevReadJob?.cancelAndJoin()
+            }
+            runCatching {
+                if (prevWriterThread != null && prevWriterThread !== Thread.currentThread()) {
+                    prevWriterThread.join(350L)
+                }
+            }
+        }
     }
 
     private fun requestAccessoryPermission(accessory: UsbAccessory) {
@@ -632,6 +792,9 @@ class UsbAccessoryTransport(
         const val MAX_AOA_WRITE_SIZE = MAX_AOA_CHUNK
         const val WRITER_QUEUE_CAPACITY = 512
         const val MAX_QUEUED_VIDEO_FRAMES = 8
+        const val STALE_DETACH_GUARD_MS = 1_500L
+        const val REOPEN_COOLDOWN_MS = 2_000L
+        val DEFAULT_OPEN_RETRY_DELAYS_MS = longArrayOf(0L, 120L, 250L, 400L, 650L)
 
         val KNOWN_MANUFACTURERS = setOf(
             "Baidu",
