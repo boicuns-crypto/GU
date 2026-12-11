@@ -3168,6 +3168,74 @@ class ExampleRobolectricTest {
       CarLifeUiLayoutPreferences.clear(baseContext)
     }
   }
+
+  @Test
+  fun `mirroring Zone 4 rejects black-bar touches and tracks active touch sequence`() {
+    val fitPortraitIn1280x720 = com.example.core.projection.FitCenterContentRect(
+      contentOffsetX = 478f,
+      contentOffsetY = 0f,
+      contentWidth = 324f,
+      contentHeight = 720f
+    )
+    assertFalse(
+      CockpitProjectionManager.isFrameTouchInsideActiveArea(
+        frameX = 120f,
+        frameY = 360f,
+        fitRect = fitPortraitIn1280x720
+      )
+    )
+    assertFalse(
+      CockpitProjectionManager.isFrameTouchInsideActiveArea(
+        frameX = 950f,
+        frameY = 360f,
+        fitRect = fitPortraitIn1280x720
+      )
+    )
+    assertTrue(
+      CockpitProjectionManager.isFrameTouchInsideActiveArea(
+        frameX = 640f,
+        frameY = 360f,
+        fitRect = fitPortraitIn1280x720
+      )
+    )
+
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val manager = CockpitProjectionManager(
+      context = context,
+      onEncodedVideoNal = { _, _, _ -> }
+    )
+    try {
+      manager.appMode = AppMode.MIRRORING
+      manager.videoSourceMode = VideoSourceMode.SCREEN_MIRRORING
+      val baseInjected = manager.stats.value.injectedTouches
+
+      val blackBarDown = CarLifeTouchPacket(
+        androidAction = MotionEvent.ACTION_DOWN,
+        rawX = 20,
+        rawY = 360,
+        huWidth = 1280,
+        huHeight = 720
+      )
+      val rejected = kotlinx.coroutines.runBlocking { manager.injectTouchPacket(blackBarDown) }
+      assertFalse(rejected)
+      assertEquals(baseInjected, manager.stats.value.injectedTouches)
+      assertTrue(manager.stats.value.lastTouchDiagnostic.contains("Пропуск чёрной полосы"))
+      assertFalse(manager.isMirrorTouchSequenceActive)
+
+      val centerDown = CarLifeTouchPacket(
+        androidAction = MotionEvent.ACTION_DOWN,
+        rawX = 640,
+        rawY = 360,
+        huWidth = 1280,
+        huHeight = 720
+      )
+      kotlinx.coroutines.runBlocking { manager.injectTouchPacket(centerDown) }
+      assertEquals(baseInjected + 1L, manager.stats.value.injectedTouches)
+      assertTrue(manager.isMirrorTouchSequenceActive)
+    } finally {
+      manager.shutdown()
+    }
+  }
 }
 
 

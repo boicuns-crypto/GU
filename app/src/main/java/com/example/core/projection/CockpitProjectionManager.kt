@@ -455,6 +455,9 @@ class CockpitProjectionManager(
     private var lastShizukuMoveY: Float = Float.NaN
 
     @Volatile
+    internal var isMirrorTouchSequenceActive: Boolean = false
+
+    @Volatile
     var appMode: AppMode = AppMode.MIRRORING
 
     @Volatile
@@ -2353,6 +2356,47 @@ class CockpitProjectionManager(
                     screenWidth = screenW,
                     screenHeight = screenH
                 )
+                val isInsideActive = isFrameTouchInsideActiveArea(
+                    frameX = frameX,
+                    frameY = frameY,
+                    fitRect = fitRect
+                )
+                val isSingleTapOrSynthetic = packet.synthesizeClickUp || packet.isLongPress || packet.isDoubleClick
+                val isClosingActiveGestureUp =
+                    !isInsideActive &&
+                        !isSingleTapOrSynthetic &&
+                        (packet.androidAction == MotionEvent.ACTION_UP || packet.androidAction == MotionEvent.ACTION_CANCEL) &&
+                        isMirrorTouchSequenceActive
+
+                if (!isInsideActive && !isClosingActiveGestureUp) {
+                    if (packet.androidAction == MotionEvent.ACTION_MOVE && isMirrorTouchSequenceActive) {
+                        return@withContext true
+                    }
+                    val skipDiag = "Пропуск чёрной полосы HU(${packet.rawX}, ${packet.rawY}) [Зеркалирование]"
+                    _stats.update {
+                        it.copy(
+                            phoneScreenWidth = screenW,
+                            phoneScreenHeight = screenH,
+                            isPhoneLandscape = screenW > screenH,
+                            contentOffsetX = fitRect.contentOffsetX,
+                            contentOffsetY = fitRect.contentOffsetY,
+                            contentWidth = fitRect.contentWidth,
+                            contentHeight = fitRect.contentHeight,
+                            lastTouchDiagnostic = skipDiag,
+                            activeCockpitWidget = skipDiag,
+                            statusMessage = skipDiag
+                        )
+                    }
+                    return@withContext false
+                }
+
+                when {
+                    isSingleTapOrSynthetic -> isMirrorTouchSequenceActive = false
+                    packet.androidAction == MotionEvent.ACTION_DOWN -> isMirrorTouchSequenceActive = true
+                    packet.androidAction == MotionEvent.ACTION_UP ||
+                        packet.androidAction == MotionEvent.ACTION_CANCEL -> isMirrorTouchSequenceActive = false
+                }
+
                 val (phoneX, phoneY) = mapFrameTouchToPhoneScreen(
                     frameX = frameX,
                     frameY = frameY,
@@ -2952,6 +2996,7 @@ class CockpitProjectionManager(
         updateStatus: Boolean
     ) {
         stopEncoderOnlyLocked()
+        isMirrorTouchSequenceActive = false
 
         dismissPresentationSafely()
 
@@ -3495,6 +3540,26 @@ class CockpitProjectionManager(
                 contentWidth = contentW,
                 contentHeight = contentH
             )
+        }
+
+        const val MIRROR_BORDER_TOLERANCE_PX = 6f
+
+        /**
+         * Returns `true` when `(frameX, frameY)` lies inside the active projected smartphone rectangle
+         * ([FitCenterContentRect]) inside the encoded H.264 frame (with [borderTolerancePx] margin),
+         * rejecting deep pillarbox/letterbox black-bar touches in Mirroring mode.
+         */
+        fun isFrameTouchInsideActiveArea(
+            frameX: Float,
+            frameY: Float,
+            fitRect: FitCenterContentRect,
+            borderTolerancePx: Float = MIRROR_BORDER_TOLERANCE_PX
+        ): Boolean {
+            val minX = fitRect.contentOffsetX - borderTolerancePx
+            val maxX = fitRect.contentOffsetX + fitRect.contentWidth + borderTolerancePx
+            val minY = fitRect.contentOffsetY - borderTolerancePx
+            val maxY = fitRect.contentOffsetY + fitRect.contentHeight + borderTolerancePx
+            return frameX in minX..maxX && frameY in minY..maxY
         }
 
         /**

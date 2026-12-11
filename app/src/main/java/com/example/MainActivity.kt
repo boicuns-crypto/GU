@@ -3348,7 +3348,7 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
                                         AppMode.MIRRORING ->
                                             "Полная трансляция экрана 30 FPS с настройкой чувствительности тача, DPI и KeepAlive."
                                         AppMode.SHIZUKU_COCKPIT ->
-                                            "2ГИС, YouTube и пары раздельного экрана на виртуальном дисплее с панелью VW поверх."
+                                            "2ГИС, Яндекс Карты и приложения на виртуальном дисплее с панелью VW поверх."
                                     },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = vw.onInfoContainer
@@ -3760,7 +3760,7 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
                                 color = colorScheme.onSurface
                             )
                             Text(
-                                text = "Фиксация панели CarLife, пары split-screen и оформление интерфейса",
+                                text = "Фиксация панели CarLife, split-screen Samsung и оформление интерфейса",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = colorScheme.onSurfaceVariant
                             )
@@ -4676,6 +4676,7 @@ private fun SettingsGroupHeader(
     testTag: String
 ) {
     val colorScheme = MaterialTheme.colorScheme
+    val vw = MaterialTheme.vwColors
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -4688,7 +4689,7 @@ private fun SettingsGroupHeader(
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                color = colorScheme.primary
+                color = if (vw.isDark) vw.onInfoContainer else colorScheme.primary
             )
             Text(
                 text = subtitle,

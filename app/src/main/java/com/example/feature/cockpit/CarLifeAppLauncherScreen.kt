@@ -677,12 +677,12 @@ object CarLifeLauncherRepository {
         val primaryFallbackCtx = resolveDefaultDisplayContext(context)
         try {
             primaryFallbackCtx.startActivity(launchIntent)
-        } catch (sec: SecurityException) {
+        } catch (err: Throwable) {
             val appCtx = context.applicationContext
             if (appCtx != null && appCtx !== primaryFallbackCtx) {
                 appCtx.startActivity(launchIntent)
             } else {
-                throw sec
+                throw err
             }
         }
     }
@@ -994,8 +994,6 @@ fun CarLifeAppLauncherScreen(
     val apps by CarLifeLauncherRepository.installedApps.collectAsState()
     val activeRightPane by CockpitUiStateController.activeRightPane.collectAsState()
     val activeSplitPair by CockpitUiStateController.activeSplitPair.collectAsState()
-    val splitPairs by SplitScreenPairPreferences.pairs.collectAsState()
-    val activeSplitPairId by SplitScreenPairPreferences.activePairId.collectAsState()
     val mapController = remember { Embedded2GisMapsController() }
 
     var selectedFilter by remember {
@@ -1006,28 +1004,10 @@ fun CarLifeAppLauncherScreen(
         LauncherFilterPreferences.saveSelectedFilter(context, newFilter)
     }
     var hasEverOpenedEmbeddedMap by remember { mutableStateOf(false) }
-    var showSavePairOverlay by remember { mutableStateOf(false) }
-    var savePairNameDraft by remember { mutableStateOf("") }
-    var pairBeingRenamed by remember { mutableStateOf<SplitScreenPair?>(null) }
-    var renamePairDraft by remember { mutableStateOf("") }
 
     LaunchedEffect(Unit) {
         SplitScreenPairPreferences.init(context)
         CarLifeLauncherRepository.loadInstalledApps(context)
-    }
-
-    LaunchedEffect(showSavePairOverlay, pairBeingRenamed) {
-        val open = showSavePairOverlay || pairBeingRenamed != null
-        CockpitUiStateController.setHasOpenModal(open)
-        if (open) {
-            CockpitUiStateController.registerModalBackHandler {
-                showSavePairOverlay = false
-                pairBeingRenamed = null
-                true
-            }
-        } else {
-            CockpitUiStateController.registerModalBackHandler(null)
-        }
     }
 
     val splitUsesEmbedded2Gis = activeRightPane == CockpitRightPane.SPLIT_SCREEN &&
@@ -1068,8 +1048,6 @@ fun CarLifeAppLauncherScreen(
     val showAppsSidebar = pinAppsWindow || !isCarLifeContentVisible
 
     val handleHomeAction = {
-        showSavePairOverlay = false
-        pairBeingRenamed = null
         CockpitUiStateController.navigateHomeInCockpit()
         onHomePressed()
     }
@@ -1100,25 +1078,6 @@ fun CarLifeAppLauncherScreen(
                 CockpitUiStateController.toggleMap()
             }
         }
-    }
-
-    val handleLaunchSplitPair: (SplitScreenPair) -> Unit = { pair ->
-        runCatching {
-            CockpitUiStateController.openSplitScreen(pair, context)
-            if (isShizukuMode && virtualDisplayId != Display.DEFAULT_DISPLAY) {
-                CarLifeLauncherRepository.launchSplitScreenPairOnShizuku(
-                    context = context,
-                    pair = pair,
-                    targetDisplayId = virtualDisplayId
-                )
-            }
-        }
-    }
-
-    val openSavePairModal = {
-        val candidate = SplitScreenPairPreferences.getCurrentPairForSaving()
-        savePairNameDraft = candidate.name
-        showSavePairOverlay = true
     }
 
     Surface(
@@ -1257,17 +1216,6 @@ fun CarLifeAppLauncherScreen(
                                     onSelectMapProvider = { provider ->
                                         CarLifeUiLayoutPreferences.setCockpitMapProvider(context, provider)
                                     },
-                                    splitPairs = splitPairs,
-                                    activeSplitPairId = activeSplitPairId,
-                                    onLaunchSplitPair = handleLaunchSplitPair,
-                                    onSaveCurrentPairClick = openSavePairModal,
-                                    onRenameSplitPairClick = { pair ->
-                                        renamePairDraft = pair.name
-                                        pairBeingRenamed = pair
-                                    },
-                                    onDeleteSplitPairClick = { pair ->
-                                        SplitScreenPairPreferences.deletePair(context, pair.id)
-                                    },
                                     isWideScreen = true,
                                     onSelectFilter = updateSelectedFilter,
                                     onRefreshApps = {
@@ -1397,17 +1345,6 @@ fun CarLifeAppLauncherScreen(
                                     onSelectMapProvider = { provider ->
                                         CarLifeUiLayoutPreferences.setCockpitMapProvider(context, provider)
                                     },
-                                    splitPairs = splitPairs,
-                                    activeSplitPairId = activeSplitPairId,
-                                    onLaunchSplitPair = handleLaunchSplitPair,
-                                    onSaveCurrentPairClick = openSavePairModal,
-                                    onRenameSplitPairClick = { pair ->
-                                        renamePairDraft = pair.name
-                                        pairBeingRenamed = pair
-                                    },
-                                    onDeleteSplitPairClick = { pair ->
-                                        SplitScreenPairPreferences.deletePair(context, pair.id)
-                                    },
                                     isWideScreen = false,
                                     onSelectFilter = updateSelectedFilter,
                                     onRefreshApps = {
@@ -1430,52 +1367,6 @@ fun CarLifeAppLauncherScreen(
                         }
                     }
                 }
-            }
-
-            if (showSavePairOverlay) {
-                val candidatePair = SplitScreenPairPreferences.getCurrentPairForSaving()
-                CockpitSplitPairModalOverlay(
-                    title = "Сохранить текущую пару",
-                    subtitle = "${candidatePair.primaryLabel} + ${candidatePair.secondaryLabel}",
-                    textFieldValue = savePairNameDraft,
-                    onTextFieldChange = { savePairNameDraft = it },
-                    confirmLabel = "Сохранить",
-                    testTagPrefix = "save_split_pair",
-                    onConfirm = {
-                        SplitScreenPairPreferences.saveNewPair(
-                            context = context,
-                            name = savePairNameDraft.ifBlank { candidatePair.name },
-                            primaryPackage = candidatePair.primaryPackage,
-                            primaryLabel = candidatePair.primaryLabel,
-                            secondaryPackage = candidatePair.secondaryPackage,
-                            secondaryLabel = candidatePair.secondaryLabel,
-                            primaryFraction = candidatePair.primaryFraction
-                        )
-                        showSavePairOverlay = false
-                    },
-                    onDismiss = { showSavePairOverlay = false }
-                )
-            }
-
-            val editingPair = pairBeingRenamed
-            if (editingPair != null) {
-                CockpitSplitPairModalOverlay(
-                    title = "Переименовать пару",
-                    subtitle = "${editingPair.primaryLabel} + ${editingPair.secondaryLabel}",
-                    textFieldValue = renamePairDraft,
-                    onTextFieldChange = { renamePairDraft = it },
-                    confirmLabel = "Готово",
-                    testTagPrefix = "rename_split_pair",
-                    onConfirm = {
-                        SplitScreenPairPreferences.renamePair(
-                            context = context,
-                            pairId = editingPair.id,
-                            newName = renamePairDraft
-                        )
-                        pairBeingRenamed = null
-                    },
-                    onDismiss = { pairBeingRenamed = null }
-                )
             }
         }
     }
@@ -1679,12 +1570,6 @@ private fun InstalledAppsGridPanel(
     selectedFilter: Int,
     selectedMapProvider: CockpitMapProvider,
     onSelectMapProvider: (CockpitMapProvider) -> Unit,
-    splitPairs: List<SplitScreenPair>,
-    activeSplitPairId: String?,
-    onLaunchSplitPair: (SplitScreenPair) -> Unit,
-    onSaveCurrentPairClick: () -> Unit,
-    onRenameSplitPairClick: (SplitScreenPair) -> Unit,
-    onDeleteSplitPairClick: (SplitScreenPair) -> Unit,
     isWideScreen: Boolean,
     onSelectFilter: (Int) -> Unit,
     onRefreshApps: () -> Unit,
@@ -1704,7 +1589,8 @@ private fun InstalledAppsGridPanel(
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val showInlineMapToggle = maxWidth >= 420.dp
             val gridColumns = when {
-                maxWidth >= 440.dp -> 6
+                maxWidth >= 420.dp -> 6
+                maxWidth >= 340.dp -> 5
                 isWideScreen -> 5
                 else -> 4
             }
@@ -1713,7 +1599,7 @@ private fun InstalledAppsGridPanel(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(7.dp)
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     Row(
@@ -1813,16 +1699,6 @@ private fun InstalledAppsGridPanel(
                     )
                 }
 
-                // Inline Split-Screen pairs bar inside Cockpit launcher menu (zero extra sidebar)
-                CockpitSplitScreenPairsBar(
-                    pairs = splitPairs,
-                    activePairId = activeSplitPairId,
-                    onLaunchPair = onLaunchSplitPair,
-                    onSaveCurrentPair = onSaveCurrentPairClick,
-                    onRenamePair = onRenameSplitPairClick,
-                    onDeletePair = onDeleteSplitPairClick
-                )
-
                 if (apps.isEmpty()) {
                     Box(
                         modifier = Modifier
@@ -1855,8 +1731,8 @@ private fun InstalledAppsGridPanel(
                             .weight(1f)
                             .testTag("installed_apps_grid"),
                         contentPadding = PaddingValues(1.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         items(
                             items = apps,
@@ -1867,207 +1743,6 @@ private fun InstalledAppsGridPanel(
                                 onClick = { onLaunchApp(app) }
                             )
                         }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun CockpitSplitScreenPairsBar(
-    pairs: List<SplitScreenPair>,
-    activePairId: String?,
-    onLaunchPair: (SplitScreenPair) -> Unit,
-    onSaveCurrentPair: () -> Unit,
-    onRenamePair: (SplitScreenPair) -> Unit,
-    onDeletePair: (SplitScreenPair) -> Unit
-) {
-    val colorScheme = MaterialTheme.colorScheme
-    val vw = MaterialTheme.vwColors
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("cockpit_split_pairs_bar"),
-        verticalArrangement = Arrangement.spacedBy(5.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "Пары для раздельного экрана",
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            Surface(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(onClick = onSaveCurrentPair)
-                    .testTag("cockpit_save_current_pair_btn"),
-                color = colorScheme.primaryContainer,
-                shape = RoundedCornerShape(8.dp),
-                border = BorderStroke(1.dp, colorScheme.primary.copy(alpha = 0.45f))
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Add,
-                        contentDescription = "Сохранить текущую пару",
-                        tint = colorScheme.primary,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Text(
-                        text = "Сохранить текущую пару",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = colorScheme.onPrimaryContainer,
-                        maxLines = 1
-                    )
-                }
-            }
-        }
-
-        LazyRow(
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("cockpit_split_pairs_row"),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            lazyItems(pairs, key = { it.id }) { pair ->
-                val isSelected = activePairId == pair.id
-                Surface(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(9.dp))
-                        .clickable { onLaunchPair(pair) }
-                        .testTag("split_pair_chip_${pair.id}"),
-                    color = if (isSelected) colorScheme.primaryContainer else colorScheme.surfaceVariant,
-                    shape = RoundedCornerShape(9.dp),
-                    border = BorderStroke(1.dp, if (isSelected) colorScheme.primary else colorScheme.outline)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(start = 9.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text(
-                            text = pair.name,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = FontFamily.SansSerif,
-                                fontWeight = FontWeight.SemiBold
-                            ),
-                            color = if (isSelected) colorScheme.onPrimaryContainer else colorScheme.onSurface,
-                            maxLines = 1
-                        )
-                        Icon(
-                            imageVector = Icons.Default.Edit,
-                            contentDescription = "Переименовать ${pair.name}",
-                            tint = vw.accentBlue,
-                            modifier = Modifier
-                                .size(22.dp)
-                                .clip(RoundedCornerShape(5.dp))
-                                .clickable { onRenamePair(pair) }
-                                .padding(3.dp)
-                                .testTag("edit_split_pair_${pair.id}")
-                        )
-                        Icon(
-                            imageVector = Icons.Default.Delete,
-                            contentDescription = "Удалить ${pair.name}",
-                            tint = colorScheme.onSurfaceVariant,
-                            modifier = Modifier
-                                .size(22.dp)
-                                .clip(RoundedCornerShape(5.dp))
-                                .clickable { onDeletePair(pair) }
-                                .padding(3.dp)
-                                .testTag("delete_split_pair_${pair.id}")
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun CockpitSplitPairModalOverlay(
-    title: String,
-    subtitle: String,
-    textFieldValue: String,
-    onTextFieldChange: (String) -> Unit,
-    confirmLabel: String,
-    testTagPrefix: String,
-    onConfirm: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    val colorScheme = MaterialTheme.colorScheme
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .zIndex(10f)
-            .background(Color.Black.copy(alpha = 0.56f))
-            .clickable(onClick = onDismiss)
-            .testTag("${testTagPrefix}_overlay"),
-        contentAlignment = Alignment.Center
-    ) {
-        Card(
-            modifier = Modifier
-                .fillMaxWidth(0.86f)
-                .clickable(enabled = false, onClick = {}),
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = colorScheme.surface),
-            border = BorderStroke(1.dp, colorScheme.outline)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = colorScheme.onSurface
-                )
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colorScheme.onSurfaceVariant
-                )
-                OutlinedTextField(
-                    value = textFieldValue,
-                    onValueChange = onTextFieldChange,
-                    singleLine = true,
-                    label = { Text("Название пары") },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("${testTagPrefix}_input")
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    TextButton(
-                        onClick = onDismiss,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("${testTagPrefix}_cancel_btn")
-                    ) {
-                        Text("Отмена")
-                    }
-                    Button(
-                        onClick = onConfirm,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("${testTagPrefix}_confirm_btn")
-                    ) {
-                        Text(confirmLabel)
                     }
                 }
             }
@@ -2443,7 +2118,7 @@ private fun AppLauncherTile(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .height(62.dp)
+            .height(56.dp)
             .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
             .testTag("app_tile_${app.packageName}"),
@@ -2457,7 +2132,7 @@ private fun AppLauncherTile(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 3.dp, vertical = 4.dp),
+                .padding(horizontal = 3.dp, vertical = 3.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
@@ -2466,14 +2141,14 @@ private fun AppLauncherTile(
                     bitmap = app.iconBitmap,
                     contentDescription = app.label,
                     modifier = Modifier
-                        .size(28.dp)
+                        .size(26.dp)
                         .clip(RoundedCornerShape(7.dp)),
                     contentScale = ContentScale.Fit
                 )
             } else {
                 Box(
                     modifier = Modifier
-                        .size(28.dp)
+                        .size(26.dp)
                         .clip(RoundedCornerShape(7.dp))
                         .background(colorScheme.surfaceVariant),
                     contentAlignment = Alignment.Center
@@ -2482,20 +2157,20 @@ private fun AppLauncherTile(
                         imageVector = CockpitIcons.AppsGrid,
                         contentDescription = app.label,
                         tint = vw.accentBlue,
-                        modifier = Modifier.size(17.dp)
+                        modifier = Modifier.size(16.dp)
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.height(4.dp))
+            Spacer(modifier = Modifier.height(3.dp))
 
             Text(
                 text = app.label,
                 style = MaterialTheme.typography.labelSmall.copy(
                     fontFamily = FontFamily.SansSerif,
                     fontWeight = FontWeight.Medium,
-                    fontSize = 10.5.sp,
-                    lineHeight = 12.sp
+                    fontSize = 10.sp,
+                    lineHeight = 11.5.sp
                 ),
                 color = colorScheme.onSurface,
                 maxLines = 2,

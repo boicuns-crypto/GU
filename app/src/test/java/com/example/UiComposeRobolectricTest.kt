@@ -42,7 +42,7 @@ class UiComposeRobolectricTest {
     val composeRule = createEmptyComposeRule()
 
     @Test
-    fun `cockpit left panel displays full Podklyuchenie tab and inline split-screen pairs with overlay save`() {
+    fun `cockpit left panel displays Podklyuchenie tab, compact apps grid, and map provider switch without split-pairs bar`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         SplitScreenPairPreferences.clear(context)
         CarLifeUiLayoutPreferences.clear(context)
@@ -55,14 +55,14 @@ class UiComposeRobolectricTest {
 
             composeRule.onNodeWithTag("left_panel_section_tabs").assertIsDisplayed()
             composeRule.onNodeWithText("Подключение").assertIsDisplayed()
-            composeRule.onNodeWithTag("cockpit_split_pairs_bar").assertIsDisplayed()
-
-            composeRule.onNodeWithTag("cockpit_save_current_pair_btn").assertIsDisplayed().performClick()
-            composeRule.mainClock.advanceTimeBy(150L)
-            composeRule.onNodeWithTag("save_split_pair_overlay").assertIsDisplayed()
-            composeRule.onNodeWithTag("save_split_pair_confirm_btn").performClick()
-            composeRule.mainClock.advanceTimeBy(150L)
-            assertTrue(SplitScreenPairPreferences.pairs.value.size >= 3)
+            composeRule.onNodeWithTag("cockpit_split_pairs_bar").assertDoesNotExist()
+            composeRule.onNodeWithTag("cockpit_map_provider_selector").assertIsDisplayed()
+            composeRule.onNodeWithTag("cockpit_map_provider_yandex").performClick()
+            composeRule.mainClock.advanceTimeBy(120L)
+            assertEquals(
+                com.example.core.projection.CockpitMapProvider.YANDEX,
+                CarLifeUiLayoutPreferences.config.value.cockpitMapProvider
+            )
         } finally {
             CockpitUiStateController.showGrid()
             SplitScreenPairPreferences.clear(context)

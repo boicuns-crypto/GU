@@ -401,10 +401,15 @@ fun Embedded2GisMapsPane(
                                 ViewGroup.LayoutParams.MATCH_PARENT
                             )
                         }
+                        val safeWebViewContext = if (ctx is android.app.Activity) {
+                            ctx
+                        } else {
+                            ctx.applicationContext ?: ctx
+                        }
                         val createdWebView = runCatching {
-                            WebView(ctx)
+                            WebView(safeWebViewContext)
                         }.recoverCatching {
-                            WebView(ctx.applicationContext ?: ctx)
+                            WebView(ctx)
                         }.onFailure { err ->
                             isPageLoading = false
                             loadErrorMessage = "WebView недоступен (${err.javaClass.simpleName}): ${err.message ?: "проверьте System WebView"}"
