@@ -30,6 +30,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -67,11 +68,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -83,11 +87,13 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -95,6 +101,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -141,11 +148,11 @@ import com.example.core.projection.AppMode
 import com.example.core.projection.CarLifeUiLayoutPreferences
 import com.example.core.projection.CarLifeViewportCalculator
 import com.example.core.projection.ClusterNavigationBridge
-import com.example.core.projection.CockpitMapProvider
 import com.example.core.projection.MediaProjectionTokenStore
 import com.example.core.projection.ScreenKeepAliveManager
 import com.example.core.projection.CockpitProjectionManager
 import com.example.core.projection.ScreenKeepAlivePreferences
+import com.example.core.projection.SplitScreenPairPreferences
 import com.example.core.shizuku.CarLifeShizukuManager
 import com.example.core.shizuku.ShizukuStatusState
 import com.example.core.usb.BridgeForegroundService
@@ -160,6 +167,7 @@ import com.example.feature.cockpit.MediaPlayerController
 import com.example.feature.cockpit.MediaState
 import com.example.protocol.carlife.CarLifeChannel
 import com.example.ui.guide.SetupGuideScreen
+import com.example.ui.settings.CockpitReplacementSettingsCard
 import com.example.ui.settings.MirroringQuickTuningCard
 import com.example.ui.settings.ScreenAndGeometrySettingsCard
 import com.example.ui.settings.ScreenKeepAliveSettingsCard
@@ -275,10 +283,13 @@ class MainActivity : ComponentActivity() {
             val activeThemeMode by ThemePreferences.themeMode.collectAsState()
             val runtimeState by BridgeTelemetryBus.runtimeState.collectAsStateWithLifecycle()
             val keepAliveConfig by ScreenKeepAlivePreferences.config.collectAsStateWithLifecycle()
+            val uiLayoutConfig by CarLifeUiLayoutPreferences.config.collectAsStateWithLifecycle()
             val isDarkTheme = resolveIsDarkTheme(activeThemeMode)
-            val isUsbConnected = runtimeState.transportState is UsbTransportState.Connected
+            val usbConnectedEpoch = (runtimeState.transportState as? UsbTransportState.Connected)?.connectedAtEpochMs ?: 0L
+            val isUsbConnected = usbConnectedEpoch > 0L
             val isStreamingOrProjecting = runtimeState.isVideoChannelReadyForStreaming ||
                 runtimeState.projectionStats.isRunning
+            var lastAutoLaunchedReplacementEpoch by rememberSaveable { mutableLongStateOf(0L) }
             val shouldFillCutout = ScreenKeepAliveManager.shouldApplyDisplayCutoutFill(
                 fillCameraCutoutOnUsb = keepAliveConfig.fillCameraCutoutOnUsb,
                 isUsbConnected = isUsbConnected,
@@ -309,6 +320,34 @@ class MainActivity : ComponentActivity() {
                     hideSystemBars = shouldFillCutout,
                     enableFullCutout = shouldFillCutout
                 )
+            }
+
+            LaunchedEffect(
+                usbConnectedEpoch,
+                isStreamingOrProjecting,
+                uiLayoutConfig.autoLaunchReplacementOnConnect,
+                uiLayoutConfig.samsungSplitFirstPackage,
+                uiLayoutConfig.samsungSplitSecondPackage
+            ) {
+                if (usbConnectedEpoch <= 0L) {
+                    lastAutoLaunchedReplacementEpoch = 0L
+                } else if (
+                    isStreamingOrProjecting &&
+                    uiLayoutConfig.autoLaunchReplacementOnConnect &&
+                    lastAutoLaunchedReplacementEpoch != usbConnectedEpoch &&
+                    (uiLayoutConfig.samsungSplitFirstPackage.isNotBlank() ||
+                        uiLayoutConfig.samsungSplitSecondPackage.isNotBlank())
+                ) {
+                    lastAutoLaunchedReplacementEpoch = usbConnectedEpoch
+                    delay(350L)
+                    CarLifeLauncherRepository.launchSamsungAppOrPair(
+                        context = this@MainActivity,
+                        firstPackage = uiLayoutConfig.samsungSplitFirstPackage,
+                        secondPackage = uiLayoutConfig.samsungSplitSecondPackage,
+                        firstLabel = uiLayoutConfig.samsungSplitFirstLabel,
+                        secondLabel = uiLayoutConfig.samsungSplitSecondLabel
+                    )
+                }
             }
 
             SideEffect {
@@ -2929,7 +2968,7 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
                                 color = colorScheme.onSurface
                             )
                             Text(
-                                text = "Для чёткого интерфейса 2ГИС и видео рекомендуется 2 000 кбит/с",
+                                text = "Для чёткого интерфейса карт и видео рекомендуется 2 000 кбит/с",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = colorScheme.onSurfaceVariant
                             )
@@ -3240,7 +3279,7 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = "Кокпит со встроенным 2ГИС, Зеркалирование экрана или Shizuku-лаунчер",
+                                text = "Кокпит с Яндекс Картами и сценариями, Зеркалирование экрана или Shizuku-лаунчер",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = colorScheme.onSurfaceVariant
                             )
@@ -3369,11 +3408,11 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
                                 Text(
                                     text = when (activeAppMode) {
                                         AppMode.COCKPIT ->
-                                            "Левая панель VW (250 px), сетка приложений, раздельный экран и встроенная карта 2ГИС работают напрямую."
+                                            "Левая панель VW (250 px), сетка приложений, сценарии запуска и встроенная карта Яндекс Карт работают напрямую."
                                         AppMode.MIRRORING ->
                                             "Полная трансляция экрана 30 FPS с настройкой чувствительности тача, DPI и KeepAlive."
                                         AppMode.SHIZUKU_COCKPIT ->
-                                            "2ГИС, Яндекс Карты и приложения на виртуальном дисплее с панелью VW поверх."
+                                            "Яндекс Карты, Яндекс Навигатор и приложения на виртуальном дисплее с панелью VW поверх."
                                     },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = vw.onInfoContainer
@@ -3846,204 +3885,11 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
                         )
                     }
 
-                    // Переключатель карты для кокпита: 2ГИС | Яндекс Карты
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(colorScheme.background)
-                            .border(1.dp, colorScheme.outline, RoundedCornerShape(10.dp))
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(end = 8.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                Text(
-                                    text = "Карта в кокпите (кнопка «Карта»)",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = colorScheme.onSurface
-                                )
-                                Text(
-                                    text = "Выбирает навигатор для кнопки «Карта» и встроенной карты: ${uiLayoutConfig.cockpitMapProvider.label}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colorScheme.onSurfaceVariant
-                                )
-                            }
-                            VwStatusBadge(
-                                label = uiLayoutConfig.cockpitMapProvider.shortLabel,
-                                tone = VwBadgeTone.WAITING
-                            )
-                        }
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(colorScheme.surfaceVariant)
-                                .border(1.dp, colorScheme.outline, RoundedCornerShape(10.dp))
-                                .padding(3.dp)
-                                .testTag("settings_map_provider_selector"),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            CockpitMapProvider.entries.forEach { provider ->
-                                val selected = uiLayoutConfig.cockpitMapProvider == provider
-                                Surface(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .heightIn(min = 42.dp)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .clickable {
-                                            CarLifeUiLayoutPreferences.setCockpitMapProvider(context, provider)
-                                            notifyServiceConfigChanged()
-                                        }
-                                        .testTag("settings_map_provider_${provider.id}"),
-                                    color = if (selected) colorScheme.primary else Color.Transparent,
-                                    shape = RoundedCornerShape(8.dp)
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Text(
-                                            text = provider.label,
-                                            style = MaterialTheme.typography.labelMedium.copy(
-                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-                                            ),
-                                            color = if (selected) colorScheme.onPrimary else colorScheme.onSurfaceVariant,
-                                            maxLines = 1
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Стандартное разделение экрана Samsung (Multi-Window)
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(colorScheme.background)
-                            .border(1.dp, colorScheme.outline, RoundedCornerShape(10.dp))
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(end = 10.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                Text(
-                                    text = "Запуск в разделении экрана Samsung",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = colorScheme.onSurface
-                                )
-                                Text(
-                                    text = if (uiLayoutConfig.samsungSplitScreenLaunchEnabled) {
-                                        "Вкл — приложения запускаются через стандартный Multi-Window Samsung (рядом с текущим или выбранным вторым приложением)"
-                                    } else {
-                                        "Выкл — обычный запуск выбранного приложения на экран"
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Switch(
-                                checked = uiLayoutConfig.samsungSplitScreenLaunchEnabled,
-                                onCheckedChange = { enabled ->
-                                    CarLifeUiLayoutPreferences.setSamsungSplitScreenLaunchEnabled(context, enabled)
-                                    notifyServiceConfigChanged()
-                                },
-                                modifier = Modifier.testTag("samsung_split_screen_switch"),
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = colorScheme.onPrimary,
-                                    checkedTrackColor = colorScheme.primary,
-                                    uncheckedThumbColor = colorScheme.onSurfaceVariant,
-                                    uncheckedTrackColor = colorScheme.surfaceVariant
-                                )
-                            )
-                        }
-
-                        Text(
-                            text = "Второе окно (стандартная пара Samsung):",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colorScheme.onSurfaceVariant
-                        )
-
-                        val secondAppChoices = listOf(
-                            "" to "Рядом с JETTA Connect",
-                            "ru.dublgis.dgismobile" to "2ГИС",
-                            "ru.yandex.yandexmaps" to "Яндекс Карты",
-                            "com.google.android.youtube" to "YouTube",
-                            "ru.yandex.music" to "Яндекс Музыка",
-                            "com.spotify.music" to "Spotify"
-                        )
-                        LazyRow(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("samsung_split_second_app_row"),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            items(secondAppChoices) { (pkg, label) ->
-                                val selected = uiLayoutConfig.samsungSplitSecondPackage == pkg
-                                Surface(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .clickable {
-                                            CarLifeUiLayoutPreferences.setSamsungSplitSecondPackage(context, pkg)
-                                            notifyServiceConfigChanged()
-                                        }
-                                        .testTag("samsung_split_second_${if (pkg.isBlank()) "current" else pkg}"),
-                                    color = if (selected) colorScheme.primary else colorScheme.surfaceVariant,
-                                    shape = RoundedCornerShape(8.dp),
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (selected) colorScheme.primary else colorScheme.outline
-                                    )
-                                ) {
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-                                        ),
-                                        color = if (selected) colorScheme.onPrimary else colorScheme.onSurface,
-                                        maxLines = 1,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                    )
-                                }
-                            }
-                        }
-
-                        OutlinedButton(
-                            onClick = {
-                                CarLifeLauncherRepository.triggerSamsungStandardSplitFromSettings(
-                                    context = context,
-                                    secondPackage = uiLayoutConfig.samsungSplitSecondPackage
-                                )
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("samsung_split_now_btn"),
-                            shape = RoundedCornerShape(9.dp)
-                        ) {
-                            Text(
-                                text = "Открыть разделение экрана Samsung сейчас",
-                                style = MaterialTheme.typography.labelMedium
-                            )
-                        }
-                    }
+                    CockpitReplacementSettingsCard(
+                        uiLayoutConfig = uiLayoutConfig,
+                        isMirrorOnly = isMirrorOnly,
+                        onNotifyServiceConfigChanged = notifyServiceConfigChanged
+                    )
 
                     // Переключатель «Оформление»: Авто | Светлая | Тёмная
                     Row(
@@ -4177,7 +4023,7 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
                         border = BorderStroke(1.dp, colorScheme.outline)
                     ) {
                         Text(
-                            text = "• «Домой»: открывает меню приложений кокпита без завершения активной сессии.\n• «Назад»: выполняет шаг назад внутри диалогов, 2ГИС или split-screen без выхода из приложения.",
+                            text = "• «Домой»: открывает меню приложений кокпита без завершения активной сессии.\n• «Назад»: выполняет шаг назад внутри диалогов, Яндекс Карт или split-screen без выхода из приложения.",
                             style = MaterialTheme.typography.labelSmall,
                             color = colorScheme.onSurfaceVariant,
                             modifier = Modifier
@@ -4360,7 +4206,7 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
                             )
                             Text(
                                 text = if (uiLayoutConfig.clusterNavigationOutputEnabled) {
-                                    "Вкл — краткие подсказки 2ГИС / Яндекс передаются только при доступном системном Intent-канале; видео, звук и тач не затрагиваются"
+                                    "Вкл — краткие подсказки Яндекс Карт / Навигатора передаются только при доступном системном Intent-канале; видео, звук и тач не затрагиваются"
                                 } else {
                                     "Выкл (по умолчанию) — никакие действия для вывода на приборку не выполняются"
                                 },

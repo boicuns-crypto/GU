@@ -21,7 +21,6 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -49,7 +48,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -58,25 +56,22 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import com.example.core.projection.CarLifeUiLayoutPreferences
-import com.example.core.projection.CockpitMapProvider
 import com.example.ui.theme.CockpitIcons
 import java.lang.ref.WeakReference
 import kotlinx.coroutines.delay
 
 /**
- * Controller holding a weak reference to the persistent embedded 2GIS [WebView]
+ * Controller holding a weak reference to the persistent embedded Yandex Maps [WebView]
  * so the left VW panel («Назад», «Карта») and Split-Screen panes can interact with it
  * without destroying or reloading the map.
  */
-class Embedded2GisMapsController {
+class EmbeddedCockpitMapController {
     private var webViewRef: WeakReference<WebView>? = null
 
     internal fun attach(webView: WebView) {
@@ -153,7 +148,7 @@ class Embedded2GisMapsController {
         }
     }
 
-    fun recenterAndShowTraffic(provider: CockpitMapProvider = CockpitMapProvider.DGIS) {
+    fun recenterAndShowTraffic() {
         val wv = webViewRef?.get() ?: return
         runCatching {
             wv.evaluateJavascript(
@@ -167,9 +162,8 @@ class Embedded2GisMapsController {
             ) { clicked ->
                 runCatching {
                     val currentUrl = wv.url.orEmpty()
-                    val expectedHost = if (provider == CockpitMapProvider.YANDEX) "yandex" else "2gis"
-                    if (clicked != "true" || !currentUrl.contains(expectedHost)) {
-                        wv.loadUrl(provider.webMainUrl)
+                    if (clicked != "true" || !currentUrl.contains("yandex")) {
+                        wv.loadUrl(YANDEX_MAIN_URL)
                     }
                 }
             }
@@ -177,17 +171,9 @@ class Embedded2GisMapsController {
     }
 
     companion object {
-        const val DGIS_MAIN_URL = "https://2gis.ru/"
-        const val DGIS_ALT_URL = "https://2gis.com/"
-        const val DGIS_TRAFFIC_URL = "https://2gis.ru/?traffic"
         const val YANDEX_MAIN_URL = "https://yandex.ru/maps/"
         const val YANDEX_ALT_URL = "https://yandex.com/maps/"
-
-        fun buildCityUrl(
-            lon: Double = 37.617635,
-            lat: Double = 55.755814,
-            zoom: Int = 12
-        ): String = "https://2gis.ru/geo/$lon%2C$lat?m=$lon%2C$lat%2F$zoom"
+        const val MAP_LABEL = "Яндекс Карты"
 
         fun isBlockedOrErrorPage(url: String?, title: String?): Boolean {
             val u = url.orEmpty().lowercase()
@@ -211,10 +197,6 @@ class Embedded2GisMapsController {
             }.getOrDefault(true)
         }
 
-        /**
-         * Strips Android WebView `; wv` marker from User-Agent so 2GIS serves the full
-         * interactive web map cleanly instead of showing a mobile app interstitial.
-         */
         fun normalizeUserAgent(rawUa: String?): String {
             val base = rawUa.orEmpty().trim()
             if (base.isEmpty()) {
@@ -226,16 +208,12 @@ class Embedded2GisMapsController {
                 .replace("Version/4.0 ", "")
         }
 
-        /**
-         * Lightweight DOM/CSS cleanup hiding 2GIS "Открыть в приложении / Скачать 2ГИС"
-         * overlays so the embedded map uses 100% of the Cockpit viewport cleanly.
-         */
         internal const val HIDE_SMART_BANNER_JS = """
             (function() {
               try {
-                if (!document.getElementById('vw-jetta-clean-2gis-style')) {
+                if (!document.getElementById('vw-jetta-clean-map-style')) {
                   var style = document.createElement('style');
-                  style.id = 'vw-jetta-clean-2gis-style';
+                  style.id = 'vw-jetta-clean-map-style';
                   style.textContent = [
                     '[class*="smartBanner"]',
                     '[class*="smart-banner"]',
@@ -251,7 +229,7 @@ class Embedded2GisMapsController {
                     var el = nodes[i];
                     if (!el || el.offsetHeight <= 0 || el.offsetHeight > 110) continue;
                     var txt = (el.innerText || '').trim();
-                    if ((txt.indexOf('Открыть в 2ГИС') !== -1 || txt.indexOf('Открыть в Яндексе') !== -1 || txt.indexOf('Яндекс Картах') !== -1 || txt.indexOf('Открыть в приложении') !== -1 || txt.indexOf('Продолжить в приложении') !== -1) &&
+                    if ((txt.indexOf('Открыть в Яндексе') !== -1 || txt.indexOf('Яндекс Картах') !== -1 || txt.indexOf('Открыть в приложении') !== -1 || txt.indexOf('Продолжить в приложении') !== -1) &&
                         (txt.indexOf('Скачать') !== -1 || txt.indexOf('Открыть') !== -1 || txt.indexOf('Перейти') !== -1)) {
                       el.style.setProperty('display', 'none', 'important');
                     }
@@ -266,24 +244,8 @@ class Embedded2GisMapsController {
             })();
         """
 
-        internal fun isTrusted2GisOrigin(origin: String?): Boolean {
-            if (origin.isNullOrBlank()) return false
-            val lower = origin.lowercase()
-            return lower.startsWith("https://2gis.ru") ||
-                lower.startsWith("https://www.2gis.ru") ||
-                lower.startsWith("https://m.2gis.ru") ||
-                lower.startsWith("https://2gis.com") ||
-                lower.startsWith("https://www.2gis.com") ||
-                lower.startsWith("https://m.2gis.com") ||
-                lower.startsWith("https://2gis.kz") ||
-                lower.startsWith("https://2gis.kg") ||
-                lower.startsWith("https://2gis.ae") ||
-                lower.startsWith("https://2gis.az")
-        }
-
         internal fun isTrustedMapOrigin(origin: String?): Boolean {
             if (origin.isNullOrBlank()) return false
-            if (isTrusted2GisOrigin(origin)) return true
             val lower = origin.lowercase()
             return lower.startsWith("https://yandex.ru") ||
                 lower.startsWith("https://yandex.com") ||
@@ -296,29 +258,23 @@ class Embedded2GisMapsController {
 }
 
 /**
- * Persistent embedded Cockpit navigation map pane supporting both 2ГИС (`https://2gis.ru/`)
- * and Яндекс Карты (`https://yandex.ru/maps/`) in Standard Cockpit mode & Split-Screen.
- *
- * Kept alive in the composition tree when visible so switching between the App Grid, Split-Screen,
- * and maps is fast without recreating the WebView unnecessarily.
+ * Persistent embedded Cockpit navigation map pane loading Яндекс Карты (`https://yandex.ru/maps/`)
+ * for Standard Cockpit «Карта» fallback.
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-fun Embedded2GisMapsPane(
+fun EmbeddedCockpitMapPane(
     isVisible: Boolean,
-    controller: Embedded2GisMapsController,
+    controller: EmbeddedCockpitMapController,
     onCloseToGrid: () -> Unit,
-    providerOverride: CockpitMapProvider? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val colorScheme = MaterialTheme.colorScheme
-    val layoutConfig by CarLifeUiLayoutPreferences.config.collectAsState()
-    val mapProvider = providerOverride ?: layoutConfig.cockpitMapProvider
     var isPageLoading by remember { mutableStateOf(true) }
     var loadProgress by remember { mutableIntStateOf(0) }
     var loadErrorMessage by remember { mutableStateOf<String?>(null) }
-    var activeUrl by remember { mutableStateOf(mapProvider.webMainUrl) }
+    var activeUrl by remember { mutableStateOf(EmbeddedCockpitMapController.YANDEX_MAIN_URL) }
     var attemptedComFallback by remember { mutableStateOf(false) }
     var renderRecreateEpoch by remember { mutableIntStateOf(0) }
     var useSoftwareLayerFallback by remember { mutableStateOf(false) }
@@ -326,40 +282,28 @@ fun Embedded2GisMapsPane(
 
     fun switchToComFallback() {
         attemptedComFallback = true
-        activeUrl = mapProvider.webAltUrl
+        activeUrl = EmbeddedCockpitMapController.YANDEX_ALT_URL
         loadErrorMessage = null
         isPageLoading = true
         loadProgress = 10
-        runCatching { webViewHolder?.loadUrl(mapProvider.webAltUrl) }
+        runCatching { webViewHolder?.loadUrl(EmbeddedCockpitMapController.YANDEX_ALT_URL) }
     }
 
-    LaunchedEffect(mapProvider) {
-        val targetMain = mapProvider.webMainUrl
-        if (activeUrl != mapProvider.webMainUrl && activeUrl != mapProvider.webAltUrl) {
-            attemptedComFallback = false
-            activeUrl = targetMain
-            loadErrorMessage = null
-            isPageLoading = true
-            loadProgress = 10
-            runCatching { webViewHolder?.loadUrl(targetMain) }
-        }
-    }
-
-    LaunchedEffect(isVisible, mapProvider) {
-        if (isVisible && !Embedded2GisMapsController.isNetworkAvailable(context)) {
+    LaunchedEffect(isVisible) {
+        if (isVisible && !EmbeddedCockpitMapController.isNetworkAvailable(context)) {
             isPageLoading = false
-            loadErrorMessage = "Нет подключения к интернету на смартфоне для загрузки ${mapProvider.label}."
+            loadErrorMessage = "Нет подключения к интернету на смартфоне для загрузки ${EmbeddedCockpitMapController.MAP_LABEL}."
         }
     }
 
-    LaunchedEffect(isPageLoading, isVisible, activeUrl, renderRecreateEpoch, mapProvider) {
+    LaunchedEffect(isPageLoading, isVisible, activeUrl, renderRecreateEpoch) {
         if (isVisible && isPageLoading) {
             delay(12_000L)
             if (isPageLoading && loadErrorMessage == null) {
-                if (!attemptedComFallback && activeUrl != mapProvider.webAltUrl) {
+                if (!attemptedComFallback && activeUrl != EmbeddedCockpitMapController.YANDEX_ALT_URL) {
                     switchToComFallback()
                 } else {
-                    loadErrorMessage = "Превышено время ожидания загрузки ${mapProvider.label}. Проверьте интернет-соединение на смартфоне."
+                    loadErrorMessage = "Превышено время ожидания загрузки ${EmbeddedCockpitMapController.MAP_LABEL}. Проверьте интернет-соединение на смартфоне."
                     isPageLoading = false
                 }
             }
@@ -382,7 +326,7 @@ fun Embedded2GisMapsPane(
     Card(
         modifier = modifier
             .fillMaxSize()
-            .testTag("embedded_2gis_maps_pane"),
+            .testTag("embedded_cockpit_maps_pane"),
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = colorScheme.surface),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
@@ -393,7 +337,7 @@ fun Embedded2GisMapsPane(
                 AndroidView(
                     modifier = Modifier
                         .fillMaxSize()
-                        .testTag("dgis_maps_webview"),
+                        .testTag("cockpit_maps_webview"),
                     factory = { ctx ->
                         val host = FrameLayout(ctx).apply {
                             layoutParams = ViewGroup.LayoutParams(
@@ -438,6 +382,7 @@ fun Embedded2GisMapsPane(
                                         cm.setAcceptThirdPartyCookies(this, true)
                                     }
 
+                                    @Suppress("DEPRECATION")
                                     settings.apply {
                                         javaScriptEnabled = true
                                         domStorageEnabled = true
@@ -453,7 +398,7 @@ fun Embedded2GisMapsPane(
                                         mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                                         cacheMode = WebSettings.LOAD_DEFAULT
                                         mediaPlaybackRequiresUserGesture = false
-                                        userAgentString = Embedded2GisMapsController.normalizeUserAgent(userAgentString)
+                                        userAgentString = EmbeddedCockpitMapController.normalizeUserAgent(userAgentString)
                                     }
 
                                     webViewClient = object : WebViewClient() {
@@ -462,10 +407,7 @@ fun Embedded2GisMapsPane(
                                             request: WebResourceRequest?
                                         ): Boolean {
                                             val scheme = request?.url?.scheme?.lowercase().orEmpty()
-                                            if (scheme != "http" && scheme != "https") {
-                                                return true
-                                            }
-                                            return false
+                                            return scheme != "http" && scheme != "https"
                                         }
 
                                         override fun onPageStarted(
@@ -480,7 +422,7 @@ fun Embedded2GisMapsPane(
                                         override fun onPageFinished(view: WebView?, url: String?) {
                                             val title = view?.title
                                             if (!attemptedComFallback &&
-                                                Embedded2GisMapsController.isBlockedOrErrorPage(url, title)
+                                                EmbeddedCockpitMapController.isBlockedOrErrorPage(url, title)
                                             ) {
                                                 switchToComFallback()
                                                 return
@@ -489,7 +431,7 @@ fun Embedded2GisMapsPane(
                                             loadProgress = 100
                                             runCatching {
                                                 view?.evaluateJavascript(
-                                                    Embedded2GisMapsController.HIDE_SMART_BANNER_JS,
+                                                    EmbeddedCockpitMapController.HIDE_SMART_BANNER_JS,
                                                     null
                                                 )
                                             }
@@ -502,17 +444,17 @@ fun Embedded2GisMapsPane(
                                         ) {
                                             if (request?.isForMainFrame != true) return
                                             val desc = error?.description?.toString().orEmpty()
-                                            if (!attemptedComFallback && activeUrl != mapProvider.webAltUrl) {
+                                            if (!attemptedComFallback && activeUrl != EmbeddedCockpitMapController.YANDEX_ALT_URL) {
                                                 view?.post { switchToComFallback() }
                                                 return
                                             }
                                             isPageLoading = false
-                                            loadErrorMessage = if (!Embedded2GisMapsController.isNetworkAvailable(ctx)) {
-                                                "Нет интернет-соединения на смартфоне для загрузки ${mapProvider.label}."
+                                            loadErrorMessage = if (!EmbeddedCockpitMapController.isNetworkAvailable(ctx)) {
+                                                "Нет интернет-соединения на смартфоне для загрузки ${EmbeddedCockpitMapController.MAP_LABEL}."
                                             } else if (desc.isNotBlank()) {
-                                                "Не удалось загрузить ${mapProvider.label}: $desc"
+                                                "Не удалось загрузить ${EmbeddedCockpitMapController.MAP_LABEL}: $desc"
                                             } else {
-                                                "Не удалось загрузить ${mapProvider.label}. Проверьте доступ к интернету."
+                                                "Не удалось загрузить ${EmbeddedCockpitMapController.MAP_LABEL}. Проверьте доступ к интернету."
                                             }
                                         }
 
@@ -524,12 +466,12 @@ fun Embedded2GisMapsPane(
                                             if (request?.isForMainFrame != true) return
                                             val code = errorResponse?.statusCode ?: 0
                                             if (code >= 400) {
-                                                if (!attemptedComFallback && activeUrl != mapProvider.webAltUrl) {
+                                                if (!attemptedComFallback && activeUrl != EmbeddedCockpitMapController.YANDEX_ALT_URL) {
                                                     view?.post { switchToComFallback() }
                                                     return
                                                 }
                                                 isPageLoading = false
-                                                loadErrorMessage = "Сервер ${mapProvider.label} ответил с ошибкой HTTP $code"
+                                                loadErrorMessage = "Сервер ${EmbeddedCockpitMapController.MAP_LABEL} ответил с ошибкой HTTP $code"
                                             }
                                         }
 
@@ -540,7 +482,7 @@ fun Embedded2GisMapsPane(
                                         ) {
                                             handler?.cancel()
                                             isPageLoading = false
-                                            loadErrorMessage = "Ошибка защищённого соединения SSL при открытии ${mapProvider.label}"
+                                            loadErrorMessage = "Ошибка защищённого соединения SSL при открытии ${EmbeddedCockpitMapController.MAP_LABEL}"
                                         }
 
                                         override fun onRenderProcessGone(
@@ -562,7 +504,7 @@ fun Embedded2GisMapsPane(
                                                 renderRecreateEpoch++
                                             } else {
                                                 isPageLoading = false
-                                                loadErrorMessage = "Рендер ${mapProvider.label} был остановлен системой. Нажмите «Обновить»."
+                                                loadErrorMessage = "Рендер ${EmbeddedCockpitMapController.MAP_LABEL} был остановлен системой. Нажмите «Обновить»."
                                             }
                                             return true
                                         }
@@ -580,17 +522,17 @@ fun Embedded2GisMapsPane(
                                             origin: String?,
                                             callback: GeolocationPermissions.Callback?
                                         ) {
-                                            val allow = Embedded2GisMapsController.isTrustedMapOrigin(origin)
+                                            val allow = EmbeddedCockpitMapController.isTrustedMapOrigin(origin)
                                             callback?.invoke(origin, allow, false)
                                         }
                                     }
 
                                     visibility = if (isVisible) View.VISIBLE else View.INVISIBLE
-                                    if (Embedded2GisMapsController.isNetworkAvailable(ctx)) {
+                                    if (EmbeddedCockpitMapController.isNetworkAvailable(ctx)) {
                                         loadUrl(activeUrl)
                                     } else {
                                         isPageLoading = false
-                                        loadErrorMessage = "Нет интернет-соединения на смартфоне для загрузки ${mapProvider.label}."
+                                        loadErrorMessage = "Нет интернет-соединения на смартфоне для загрузки ${EmbeddedCockpitMapController.MAP_LABEL}."
                                     }
                                     controller.attach(this)
                                     webViewHolder = this
@@ -598,7 +540,7 @@ fun Embedded2GisMapsPane(
                                 }
                             }.onFailure { err ->
                                 isPageLoading = false
-                                loadErrorMessage = "Ошибка инициализации WebView (${mapProvider.label}): ${err.message ?: err.javaClass.simpleName}"
+                                loadErrorMessage = "Ошибка инициализации WebView (${EmbeddedCockpitMapController.MAP_LABEL}): ${err.message ?: err.javaClass.simpleName}"
                             }
                         }
                         host
@@ -625,83 +567,36 @@ fun Embedded2GisMapsPane(
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
                         .height(3.dp)
-                        .testTag("dgis_maps_loading_indicator"),
+                        .testTag("cockpit_maps_loading_indicator"),
                     color = colorScheme.primary,
                     trackColor = colorScheme.surfaceVariant
                 )
             }
 
-            Row(
+            OutlinedButton(
+                onClick = {
+                    val nextUrl = if (activeUrl == EmbeddedCockpitMapController.YANDEX_MAIN_URL) {
+                        EmbeddedCockpitMapController.YANDEX_ALT_URL
+                    } else {
+                        EmbeddedCockpitMapController.YANDEX_MAIN_URL
+                    }
+                    activeUrl = nextUrl
+                    loadErrorMessage = null
+                    isPageLoading = true
+                    loadProgress = 10
+                    runCatching { webViewHolder?.loadUrl(nextUrl) }
+                },
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(8.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(8.dp)
+                    .testTag("cockpit_maps_mode_toggle_btn"),
+                shape = RoundedCornerShape(8.dp)
             ) {
-                if (providerOverride == null) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = colorScheme.surface.copy(alpha = 0.92f),
-                        border = BorderStroke(1.dp, colorScheme.outline),
-                        modifier = Modifier.testTag("embedded_map_provider_pill")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(2.dp),
-                            horizontalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            CockpitMapProvider.entries.forEach { provider ->
-                                val selected = mapProvider == provider
-                                Surface(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .clickable {
-                                            CarLifeUiLayoutPreferences.setCockpitMapProvider(context, provider)
-                                        }
-                                        .testTag("embedded_map_switch_${provider.id}"),
-                                    color = if (selected) colorScheme.primary else colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                                    shape = RoundedCornerShape(6.dp)
-                                ) {
-                                    Text(
-                                        text = provider.shortLabel,
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-                                        ),
-                                        color = if (selected) colorScheme.onPrimary else colorScheme.onSurface,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                OutlinedButton(
-                    onClick = {
-                        val nextUrl = if (activeUrl == mapProvider.webMainUrl) {
-                            mapProvider.webAltUrl
-                        } else {
-                            mapProvider.webMainUrl
-                        }
-                        activeUrl = nextUrl
-                        loadErrorMessage = null
-                        isPageLoading = true
-                        loadProgress = 10
-                        runCatching { webViewHolder?.loadUrl(nextUrl) }
-                    },
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    modifier = Modifier.testTag("dgis_maps_mode_toggle_btn"),
-                    shape = RoundedCornerShape(8.dp)
-                ) {
-                    val altLabel = if (mapProvider == CockpitMapProvider.YANDEX) {
-                        if (activeUrl == mapProvider.webMainUrl) "yandex.com" else "yandex.ru"
-                    } else {
-                        if (activeUrl == mapProvider.webMainUrl) "2gis.com" else "2gis.ru"
-                    }
-                    Text(
-                        text = altLabel,
-                        style = MaterialTheme.typography.labelSmall
-                    )
-                }
+                Text(
+                    text = if (activeUrl == EmbeddedCockpitMapController.YANDEX_MAIN_URL) "yandex.com" else "yandex.ru",
+                    style = MaterialTheme.typography.labelSmall
+                )
             }
 
             val err = loadErrorMessage
@@ -710,7 +605,7 @@ fun Embedded2GisMapsPane(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(16.dp)
-                        .testTag("dgis_maps_error_overlay"),
+                        .testTag("cockpit_maps_error_overlay"),
                     color = colorScheme.surface.copy(alpha = 0.96f),
                     shape = RoundedCornerShape(12.dp),
                     border = BorderStroke(1.dp, colorScheme.outline)
@@ -724,13 +619,13 @@ fun Embedded2GisMapsPane(
                     ) {
                         Icon(
                             imageVector = CockpitIcons.Map,
-                            contentDescription = mapProvider.label,
+                            contentDescription = EmbeddedCockpitMapController.MAP_LABEL,
                             tint = colorScheme.primary,
                             modifier = Modifier.size(36.dp)
                         )
                         Spacer(modifier = Modifier.height(10.dp))
                         Text(
-                            text = "${mapProvider.label} не загрузился",
+                            text = "${EmbeddedCockpitMapController.MAP_LABEL} не загрузились",
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = colorScheme.onSurface,
                             textAlign = TextAlign.Center
@@ -747,8 +642,8 @@ fun Embedded2GisMapsPane(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
                                 onClick = {
-                                    if (!Embedded2GisMapsController.isNetworkAvailable(context)) {
-                                        loadErrorMessage = "Нет интернет-соединения на смартфоне для загрузки ${mapProvider.label}."
+                                    if (!EmbeddedCockpitMapController.isNetworkAvailable(context)) {
+                                        loadErrorMessage = "Нет интернет-соединения на смартфоне для загрузки ${EmbeddedCockpitMapController.MAP_LABEL}."
                                         isPageLoading = false
                                         return@Button
                                     }
@@ -761,7 +656,7 @@ fun Embedded2GisMapsPane(
                                         runCatching { webViewHolder?.loadUrl(activeUrl) }
                                     }
                                 },
-                                modifier = Modifier.testTag("dgis_maps_retry_btn")
+                                modifier = Modifier.testTag("cockpit_maps_retry_btn")
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Refresh,
@@ -773,13 +668,13 @@ fun Embedded2GisMapsPane(
                             }
                             OutlinedButton(
                                 onClick = { switchToComFallback() },
-                                modifier = Modifier.testTag("dgis_maps_switch_mirror_btn")
+                                modifier = Modifier.testTag("cockpit_maps_switch_mirror_btn")
                             ) {
-                                Text(if (mapProvider == CockpitMapProvider.YANDEX) "yandex.com" else "2gis.com")
+                                Text("yandex.com")
                             }
                             OutlinedButton(
                                 onClick = onCloseToGrid,
-                                modifier = Modifier.testTag("dgis_maps_close_btn")
+                                modifier = Modifier.testTag("cockpit_maps_close_btn")
                             ) {
                                 Text("К приложениям")
                             }

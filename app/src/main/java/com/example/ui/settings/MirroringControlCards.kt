@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -40,6 +41,24 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.config.AppEditionConfig
@@ -47,6 +66,7 @@ import com.example.core.input.TouchSensitivityConfig
 import com.example.core.input.TouchSensitivityPreset
 import com.example.core.input.TouchSettingsPreferences
 import com.example.core.projection.AppMode
+import com.example.core.projection.CarLifeUiLayoutConfig
 import com.example.core.projection.CarLifeUiLayoutPreferences
 import com.example.core.projection.CarLifeViewportCalculator
 import com.example.core.projection.MirrorDpiPreset
@@ -54,7 +74,9 @@ import com.example.core.projection.MirrorFitMode
 import com.example.core.projection.MirrorVideoScaleMode
 import com.example.core.projection.ScreenKeepAlivePreferences
 import com.example.core.projection.ScreenKeepAliveState
+import com.example.core.projection.SplitScreenPairPreferences
 import com.example.core.shizuku.CarLifeShizukuManager
+import com.example.feature.cockpit.CarLifeLauncherRepository
 import com.example.ui.theme.formatDimensionsWithThousands
 import com.example.ui.theme.formatThousands
 import com.example.ui.theme.tabular
@@ -1263,6 +1285,610 @@ fun MirroringQuickTuningCard(
                         it.copy(allowYouTubeRotation = enabled)
                     }
                     onNotifyServiceConfigChanged()
+                }
+            )
+        }
+    }
+}
+
+/**
+ * Option 1 + Option 3 configuration card allowing the user to replace JETTA Connect Cockpit
+ * with any installed app (1-window) or a Samsung Multi-Window pair (Window 1 + Window 2),
+ * configure one-shot auto-launch per USB session, launch immediately, or save as a quick scenario.
+ */
+@Composable
+fun CockpitReplacementSettingsCard(
+    uiLayoutConfig: CarLifeUiLayoutConfig,
+    isMirrorOnly: Boolean = AppEditionConfig.isMirrorOnly,
+    onNotifyServiceConfigChanged: () -> Unit = {},
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val colorScheme = MaterialTheme.colorScheme
+    val installedAppsForPicker by CarLifeLauncherRepository.installedApps.collectAsState()
+    var pickerTargetSlot by remember { mutableStateOf<Int?>(null) }
+    var pickerSearchQuery by remember { mutableStateOf("") }
+    var scenarioSavedBanner by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) {
+        if (!isMirrorOnly && installedAppsForPicker.isEmpty()) {
+            CarLifeLauncherRepository.loadInstalledApps(context)
+        }
+    }
+
+    val firstQuickChoices = listOf(
+        "" to "Кокпит",
+        "ru.yandex.yandexmaps" to "Яндекс Карты",
+        "ru.yandex.yandexnavi" to "Яндекс Навигатор",
+        "com.google.android.youtube" to "YouTube",
+        "ru.yandex.music" to "Яндекс Музыка"
+    )
+    val secondQuickChoices = listOf(
+        "" to "Только 1 окно",
+        "ru.yandex.music" to "Яндекс Музыка",
+        "com.google.android.youtube" to "YouTube",
+        "com.spotify.music" to "Spotify",
+        "ru.yandex.yandexmaps" to "Яндекс Карты"
+    )
+
+    val resolvedFirstDisplay = CarLifeLauncherRepository.resolveAppDisplayName(
+        context = context,
+        packageName = uiLayoutConfig.samsungSplitFirstPackage,
+        preferredLabel = uiLayoutConfig.samsungSplitFirstLabel
+    ).ifBlank { "Кокпит JETTA Connect" }
+    val resolvedSecondDisplay = CarLifeLauncherRepository.resolveAppDisplayName(
+        context = context,
+        packageName = uiLayoutConfig.samsungSplitSecondPackage,
+        preferredLabel = uiLayoutConfig.samsungSplitSecondLabel
+    )
+    val replacementBadgeText = when {
+        uiLayoutConfig.samsungSplitFirstPackage.isNotBlank() &&
+            uiLayoutConfig.samsungSplitSecondPackage.isNotBlank() -> "2 окна"
+        uiLayoutConfig.samsungSplitFirstPackage.isNotBlank() -> "1 окно"
+        uiLayoutConfig.samsungSplitSecondPackage.isNotBlank() -> "С Кокпитом"
+        else -> "Кокпит"
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(colorScheme.background)
+            .border(1.dp, colorScheme.outline, RoundedCornerShape(10.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .testTag("cockpit_replacement_settings_card"),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = "Запуск вместо Кокпита и разделение экрана Samsung",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = colorScheme.onSurface
+                )
+                Text(
+                    text = when {
+                        uiLayoutConfig.samsungSplitFirstPackage.isNotBlank() &&
+                            uiLayoutConfig.samsungSplitSecondPackage.isNotBlank() ->
+                            "Вместо Кокпита: $resolvedFirstDisplay + $resolvedSecondDisplay (Multi-Window)"
+                        uiLayoutConfig.samsungSplitFirstPackage.isNotBlank() ->
+                            "Вместо Кокпита: $resolvedFirstDisplay (на весь экран)"
+                        uiLayoutConfig.samsungSplitSecondPackage.isNotBlank() ->
+                            "JETTA Connect + $resolvedSecondDisplay в разделении экрана"
+                        else ->
+                            "Стандартный Кокпит JETTA Connect"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colorScheme.onSurfaceVariant
+                )
+            }
+            CompactPillBadge(
+                label = replacementBadgeText,
+                active = uiLayoutConfig.samsungSplitFirstPackage.isNotBlank() ||
+                    uiLayoutConfig.samsungSplitSecondPackage.isNotBlank()
+            )
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = "Разделение экрана при запуске из Кокпита",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colorScheme.onSurface
+                )
+                Text(
+                    text = if (uiLayoutConfig.samsungSplitScreenLaunchEnabled) {
+                        "Вкл — иконки в Кокпите открываются через стандартный Multi-Window Samsung"
+                    } else {
+                        "Выкл — обычный запуск выбранного приложения"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colorScheme.onSurfaceVariant
+                )
+            }
+            Switch(
+                checked = uiLayoutConfig.samsungSplitScreenLaunchEnabled,
+                onCheckedChange = { enabled ->
+                    CarLifeUiLayoutPreferences.setSamsungSplitScreenLaunchEnabled(context, enabled)
+                    onNotifyServiceConfigChanged()
+                },
+                modifier = Modifier.testTag("samsung_split_screen_switch"),
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = colorScheme.onPrimary,
+                    checkedTrackColor = colorScheme.primary,
+                    uncheckedThumbColor = colorScheme.onSurfaceVariant,
+                    uncheckedTrackColor = colorScheme.surfaceVariant
+                )
+            )
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = "Автозапуск вместо Кокпита при подключении USB",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colorScheme.onSurface
+                )
+                Text(
+                    text = if (uiLayoutConfig.autoLaunchReplacementOnConnect) {
+                        "Вкл — выбранное Окно 1 / пара автоматически откроется 1 раз при старте USB-сессии"
+                    } else {
+                        "Выкл — автоматический запуск после подключения кабеля отключён"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colorScheme.onSurfaceVariant
+                )
+            }
+            Switch(
+                checked = uiLayoutConfig.autoLaunchReplacementOnConnect,
+                onCheckedChange = { enabled ->
+                    CarLifeUiLayoutPreferences.setAutoLaunchReplacementOnConnect(context, enabled)
+                    onNotifyServiceConfigChanged()
+                },
+                modifier = Modifier.testTag("auto_launch_replacement_switch"),
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = colorScheme.onPrimary,
+                    checkedTrackColor = colorScheme.primary,
+                    uncheckedThumbColor = colorScheme.onSurfaceVariant,
+                    uncheckedTrackColor = colorScheme.surfaceVariant
+                )
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Окно 1 (вместо Кокпита):",
+                style = MaterialTheme.typography.labelSmall,
+                color = colorScheme.onSurfaceVariant
+            )
+            TextButton(
+                onClick = {
+                    pickerSearchQuery = ""
+                    pickerTargetSlot = 1
+                },
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("pick_first_app_button")
+            ) {
+                Text(
+                    text = "Выбрать любое…",
+                    style = MaterialTheme.typography.labelSmall
+                )
+            }
+        }
+
+        val firstCustomPkg = uiLayoutConfig.samsungSplitFirstPackage
+        val firstDisplayChoices = buildList {
+            addAll(firstQuickChoices)
+            if (firstCustomPkg.isNotBlank() && firstQuickChoices.none { it.first == firstCustomPkg }) {
+                add(firstCustomPkg to resolvedFirstDisplay)
+            }
+        }
+        LazyRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("samsung_split_first_app_row"),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            items(firstDisplayChoices) { (pkg, label) ->
+                val selected = uiLayoutConfig.samsungSplitFirstPackage == pkg
+                Surface(
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable {
+                            CarLifeUiLayoutPreferences.setSamsungSplitFirstApp(
+                                context = context,
+                                packageName = pkg,
+                                label = if (pkg.isBlank()) "" else label
+                            )
+                            onNotifyServiceConfigChanged()
+                        }
+                        .testTag("samsung_split_first_${if (pkg.isBlank()) "cockpit" else pkg}"),
+                    color = if (selected) colorScheme.primary else colorScheme.surfaceVariant,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        if (selected) colorScheme.primary else colorScheme.outline
+                    )
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                            ),
+                            color = if (selected) colorScheme.onPrimary else colorScheme.onSurface,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Окно 2 (рядом в паре):",
+                style = MaterialTheme.typography.labelSmall,
+                color = colorScheme.onSurfaceVariant
+            )
+            TextButton(
+                onClick = {
+                    pickerSearchQuery = ""
+                    pickerTargetSlot = 2
+                },
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("pick_second_app_button")
+            ) {
+                Text(
+                    text = "Выбрать любое…",
+                    style = MaterialTheme.typography.labelSmall
+                )
+            }
+        }
+
+        val secondCustomPkg = uiLayoutConfig.samsungSplitSecondPackage
+        val secondDisplayChoices = buildList {
+            addAll(secondQuickChoices)
+            if (secondCustomPkg.isNotBlank() && secondQuickChoices.none { it.first == secondCustomPkg }) {
+                add(secondCustomPkg to resolvedSecondDisplay.ifBlank { secondCustomPkg })
+            }
+        }
+        LazyRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("samsung_split_second_app_row"),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            items(secondDisplayChoices) { (pkg, label) ->
+                val selected = uiLayoutConfig.samsungSplitSecondPackage == pkg
+                Surface(
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable {
+                            CarLifeUiLayoutPreferences.setSamsungSplitSecondApp(
+                                context = context,
+                                packageName = pkg,
+                                label = if (pkg.isBlank()) "" else label
+                            )
+                            onNotifyServiceConfigChanged()
+                        }
+                        .testTag("samsung_split_second_${if (pkg.isBlank()) "single" else pkg}"),
+                    color = if (selected) colorScheme.primary else colorScheme.surfaceVariant,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        if (selected) colorScheme.primary else colorScheme.outline
+                    )
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                            ),
+                            color = if (selected) colorScheme.onPrimary else colorScheme.onSurface,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        if (!scenarioSavedBanner.isNullOrBlank()) {
+            Text(
+                text = scenarioSavedBanner.orEmpty(),
+                style = MaterialTheme.typography.labelSmall,
+                color = colorScheme.primary,
+                modifier = Modifier.testTag("scenario_saved_banner")
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = {
+                    CarLifeLauncherRepository.triggerSamsungStandardSplitFromSettings(
+                        context = context,
+                        firstPackage = uiLayoutConfig.samsungSplitFirstPackage,
+                        secondPackage = uiLayoutConfig.samsungSplitSecondPackage,
+                        firstLabel = uiLayoutConfig.samsungSplitFirstLabel,
+                        secondLabel = uiLayoutConfig.samsungSplitSecondLabel
+                    )
+                },
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .testTag("samsung_split_now_btn"),
+                shape = RoundedCornerShape(9.dp)
+            ) {
+                Text(
+                    text = if (uiLayoutConfig.samsungSplitFirstPackage.isNotBlank()) {
+                        "Запустить сейчас"
+                    } else {
+                        "Открыть сплит"
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            FilledTonalButton(
+                onClick = {
+                    val firstPkg = uiLayoutConfig.samsungSplitFirstPackage
+                    val secondPkg = uiLayoutConfig.samsungSplitSecondPackage
+                    val scenarioName = when {
+                        firstPkg.isNotBlank() && secondPkg.isNotBlank() ->
+                            "$resolvedFirstDisplay + $resolvedSecondDisplay"
+                        firstPkg.isNotBlank() -> resolvedFirstDisplay
+                        else -> "Кокпит + $resolvedSecondDisplay"
+                    }
+                    val saved = SplitScreenPairPreferences.saveNewPair(
+                        context = context,
+                        name = scenarioName,
+                        primaryPackage = firstPkg,
+                        primaryLabel = if (firstPkg.isBlank()) "Кокпит" else resolvedFirstDisplay,
+                        secondaryPackage = secondPkg,
+                        secondaryLabel = if (secondPkg.isBlank()) "1 окно" else resolvedSecondDisplay
+                    )
+                    scenarioSavedBanner = "Сценарий «${saved.name}» добавлен в меню Кокпита"
+                },
+                enabled = uiLayoutConfig.samsungSplitFirstPackage.isNotBlank() ||
+                    uiLayoutConfig.samsungSplitSecondPackage.isNotBlank(),
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .testTag("save_split_scenario_btn"),
+                shape = RoundedCornerShape(9.dp)
+            ) {
+                Text(
+                    text = "Сохранить сценарий",
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        if (pickerTargetSlot != null) {
+            val targetSlot = pickerTargetSlot ?: 1
+            val filteredApps = remember(installedAppsForPicker, pickerSearchQuery) {
+                val q = pickerSearchQuery.trim().lowercase()
+                if (q.isEmpty()) {
+                    installedAppsForPicker
+                } else {
+                    installedAppsForPicker.filter {
+                        it.label.lowercase().contains(q) || it.packageName.lowercase().contains(q)
+                    }
+                }
+            }
+            AlertDialog(
+                onDismissRequest = { pickerTargetSlot = null },
+                modifier = Modifier.testTag("settings_app_picker_dialog"),
+                title = {
+                    Text(
+                        text = if (targetSlot == 1) {
+                            "Окно 1 (вместо Кокпита)"
+                        } else {
+                            "Окно 2 (рядом в паре)"
+                        },
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                },
+                text = {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = pickerSearchQuery,
+                            onValueChange = { pickerSearchQuery = it },
+                            placeholder = { Text("Поиск приложения…") },
+                            singleLine = true,
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.Search,
+                                    contentDescription = "Поиск"
+                                )
+                            },
+                            trailingIcon = {
+                                if (pickerSearchQuery.isNotEmpty()) {
+                                    IconButton(onClick = { pickerSearchQuery = "" }) {
+                                        Icon(
+                                            imageVector = Icons.Default.Close,
+                                            contentDescription = "Очистить поиск"
+                                        )
+                                    }
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_app_picker_search")
+                        )
+
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 320.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            item {
+                                Surface(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            if (targetSlot == 1) {
+                                                CarLifeUiLayoutPreferences.setSamsungSplitFirstApp(
+                                                    context = context,
+                                                    packageName = "",
+                                                    label = ""
+                                                )
+                                            } else {
+                                                CarLifeUiLayoutPreferences.setSamsungSplitSecondApp(
+                                                    context = context,
+                                                    packageName = "",
+                                                    label = ""
+                                                )
+                                            }
+                                            onNotifyServiceConfigChanged()
+                                            pickerTargetSlot = null
+                                        }
+                                        .testTag("settings_app_picker_reset_btn"),
+                                    color = colorScheme.surfaceVariant,
+                                    shape = RoundedCornerShape(8.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = if (targetSlot == 1) {
+                                                "Кокпит JETTA Connect (по умолчанию)"
+                                            } else {
+                                                "Только 1 окно (без пары)"
+                                            },
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = colorScheme.onSurface
+                                        )
+                                    }
+                                }
+                            }
+                            items(filteredApps, key = { "${it.packageName}/${it.activityName}" }) { appItem ->
+                                Surface(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            if (targetSlot == 1) {
+                                                CarLifeUiLayoutPreferences.setSamsungSplitFirstApp(
+                                                    context = context,
+                                                    packageName = appItem.packageName,
+                                                    label = appItem.label
+                                                )
+                                            } else {
+                                                CarLifeUiLayoutPreferences.setSamsungSplitSecondApp(
+                                                    context = context,
+                                                    packageName = appItem.packageName,
+                                                    label = appItem.label
+                                                )
+                                            }
+                                            onNotifyServiceConfigChanged()
+                                            pickerTargetSlot = null
+                                        }
+                                        .testTag("settings_app_picker_item_${appItem.packageName}"),
+                                    color = colorScheme.background,
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(1.dp, colorScheme.outlineVariant)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        if (appItem.iconBitmap != null) {
+                                            Image(
+                                                bitmap = appItem.iconBitmap,
+                                                contentDescription = appItem.label,
+                                                modifier = Modifier
+                                                    .size(28.dp)
+                                                    .clip(RoundedCornerShape(6.dp))
+                                            )
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = appItem.label,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = appItem.packageName,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { pickerTargetSlot = null }) {
+                        Text("Закрыть")
+                    }
                 }
             )
         }

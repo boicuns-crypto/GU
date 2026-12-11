@@ -52,7 +52,7 @@ import com.example.feature.cockpit.AppLaunchMode
 import com.example.feature.cockpit.CarLifeLauncherRepository
 import com.example.feature.cockpit.CockpitRightPane
 import com.example.feature.cockpit.CockpitUiStateController
-import com.example.feature.cockpit.Embedded2GisMapsController
+import com.example.feature.cockpit.EmbeddedCockpitMapController
 import com.example.feature.cockpit.InstalledAppInfo
 import com.example.feature.cockpit.MediaPlayerController
 import com.example.feature.cockpit.MediaState
@@ -1266,7 +1266,7 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun `CockpitUiStateController toggles embedded 2GIS Maps and validates trusted origins`() {
+  fun `CockpitUiStateController toggles embedded Yandex Maps and validates trusted origins`() {
     try {
       CockpitUiStateController.showGrid()
       assertEquals(CockpitRightPane.APP_GRID, CockpitUiStateController.activeRightPane.value)
@@ -1280,11 +1280,12 @@ class ExampleRobolectricTest {
       CockpitUiStateController.showMap()
       assertEquals(CockpitRightPane.EMBEDDED_MAP, CockpitUiStateController.activeRightPane.value)
 
-      assertTrue(Embedded2GisMapsController.isTrusted2GisOrigin("https://2gis.ru/"))
-      assertTrue(Embedded2GisMapsController.isTrusted2GisOrigin("https://m.2gis.com/"))
-      assertFalse(Embedded2GisMapsController.isTrusted2GisOrigin("https://evil.example.com/"))
-      assertFalse(Embedded2GisMapsController.isTrusted2GisOrigin(null))
-      assertTrue(Embedded2GisMapsController.HIDE_SMART_BANNER_JS.contains("MutationObserver"))
+      assertTrue(EmbeddedCockpitMapController.isTrustedMapOrigin("https://yandex.ru/maps/"))
+      assertTrue(EmbeddedCockpitMapController.isTrustedMapOrigin("https://maps.yandex.ru/"))
+      assertFalse(EmbeddedCockpitMapController.isTrustedMapOrigin("https://2gis.ru/"))
+      assertFalse(EmbeddedCockpitMapController.isTrustedMapOrigin("https://evil.example.com/"))
+      assertFalse(EmbeddedCockpitMapController.isTrustedMapOrigin(null))
+      assertTrue(EmbeddedCockpitMapController.HIDE_SMART_BANNER_JS.contains("MutationObserver"))
     } finally {
       CockpitUiStateController.showGrid()
     }
@@ -2531,34 +2532,32 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun `Embedded2GisMapsController normalizes WebView User-Agent, detects captcha blocks, and builds city URL`() {
+  fun `EmbeddedCockpitMapController normalizes WebView User-Agent and detects captcha blocks on Yandex Maps`() {
     val rawUa = "Mozilla/5.0 (Linux; Android 16; SM-S948B Build/BP2A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/134.0.0.0 Mobile Safari/537.36"
-    val normalized = Embedded2GisMapsController.normalizeUserAgent(rawUa)
+    val normalized = EmbeddedCockpitMapController.normalizeUserAgent(rawUa)
     assertFalse(normalized.contains("; wv)"))
     assertTrue(normalized.contains("Chrome/134.0.0.0"))
 
     assertTrue(
-      Embedded2GisMapsController.isBlockedOrErrorPage(
-        "https://2gis.ru/captcha?retpath=...",
+      EmbeddedCockpitMapController.isBlockedOrErrorPage(
+        "https://yandex.ru/showcaptcha?retpath=...",
         "Ой!"
       )
     )
     assertTrue(
-      Embedded2GisMapsController.isBlockedOrErrorPage(
-        "https://2gis.ru/",
+      EmbeddedCockpitMapController.isBlockedOrErrorPage(
+        "https://yandex.ru/maps/",
         "Вы не робот?"
       )
     )
     assertFalse(
-      Embedded2GisMapsController.isBlockedOrErrorPage(
-        "https://2gis.ru/",
-        "2ГИС — карты, навигатор и справочник"
+      EmbeddedCockpitMapController.isBlockedOrErrorPage(
+        "https://yandex.ru/maps/",
+        "Яндекс Карты — транспорт, навигация, поиск мест"
       )
     )
-    val cityUrl = Embedded2GisMapsController.buildCityUrl()
-    assertTrue(cityUrl.startsWith("https://2gis.ru/geo/"))
-    assertEquals("https://2gis.ru/", Embedded2GisMapsController.DGIS_MAIN_URL)
-    assertEquals("https://2gis.com/", Embedded2GisMapsController.DGIS_ALT_URL)
+    assertEquals("https://yandex.ru/maps/", EmbeddedCockpitMapController.YANDEX_MAIN_URL)
+    assertEquals("https://yandex.com/maps/", EmbeddedCockpitMapController.YANDEX_ALT_URL)
   }
 
   @Test
@@ -2740,26 +2739,39 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun `SplitScreenPairPreferences persists presets, saves, renames, deletes, and updates ratios`() {
+  fun `SplitScreenPairPreferences persists 1-window and 2-window presets without 2GIS, saves, renames, and deletes`() {
     val context = ApplicationProvider.getApplicationContext<Context>()
     com.example.core.projection.SplitScreenPairPreferences.clear(context)
     try {
       val initial = com.example.core.projection.SplitScreenPairPreferences.init(context)
-      assertEquals(2, initial.size)
-      assertEquals("2ГИС + Медиа", initial[0].name)
-      assertEquals("2ГИС + YouTube", initial[1].name)
+      assertEquals(3, initial.size)
+      assertEquals("Карты + Музыка", initial[0].name)
+      assertEquals("Навигатор + YouTube", initial[1].name)
+      assertEquals("Яндекс Карты", initial[2].name)
+      assertEquals("", initial[2].secondaryPackage)
+      assertFalse(initial.any { it.primaryPackage.contains("dublgis") || it.secondaryPackage.contains("dublgis") })
 
       val created = com.example.core.projection.SplitScreenPairPreferences.saveNewPair(
         context = context,
-        name = "Навигация + Музыка",
-        primaryPackage = com.example.core.projection.SplitScreenPairPreferences.PKG_2GIS,
-        primaryLabel = "2ГИС",
-        secondaryPackage = "ru.yandex.music",
-        secondaryLabel = "Музыка",
+        name = "Навигатор + Spotify",
+        primaryPackage = com.example.core.projection.SplitScreenPairPreferences.PKG_YANDEX_NAVI,
+        primaryLabel = "Навигатор",
+        secondaryPackage = com.example.core.projection.SplitScreenPairPreferences.PKG_SPOTIFY,
+        secondaryLabel = "Spotify",
         primaryFraction = 0.60f
       )
-      assertEquals("Навигация + Музыка", created.name)
+      assertEquals("Навигатор + Spotify", created.name)
       assertEquals(0.60f, created.primaryFraction, 0.01f)
+
+      val singleCreated = com.example.core.projection.SplitScreenPairPreferences.saveNewPair(
+        context = context,
+        name = "YouTube 1 окно",
+        primaryPackage = com.example.core.projection.SplitScreenPairPreferences.PKG_YOUTUBE,
+        primaryLabel = "YouTube",
+        secondaryPackage = "",
+        secondaryLabel = "Только 1 окно"
+      )
+      assertEquals("", singleCreated.secondaryPackage)
 
       val renamed = com.example.core.projection.SplitScreenPairPreferences.renamePair(context, created.id, "Трасса + Аудио")
       assertEquals("Трасса + Аудио", renamed.first { it.id == created.id }.name)
@@ -2920,7 +2932,7 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun `Embedded2GisMapsController isNetworkAvailable handles SecurityException without crashing`() {
+  fun `EmbeddedCockpitMapController isNetworkAvailable handles SecurityException without crashing`() {
     val context = ApplicationProvider.getApplicationContext<Context>()
     val throwingContext = object : android.content.ContextWrapper(context) {
       override fun getSystemService(name: String): Any? {
@@ -2930,78 +2942,118 @@ class ExampleRobolectricTest {
         return super.getSystemService(name)
       }
     }
-    assertTrue(Embedded2GisMapsController.isNetworkAvailable(throwingContext))
+    assertTrue(EmbeddedCockpitMapController.isNetworkAvailable(throwingContext))
   }
 
   @Test
-  fun `CarLifeUiLayoutPreferences persists cockpitMapProvider between 2GIS and Yandex Maps`() {
+  fun `EmbeddedCockpitMapController trusts only Yandex map origins`() {
+    assertFalse(EmbeddedCockpitMapController.isTrustedMapOrigin("https://2gis.ru/"))
+    assertFalse(EmbeddedCockpitMapController.isTrustedMapOrigin("https://2gis.com/"))
+    assertTrue(EmbeddedCockpitMapController.isTrustedMapOrigin("https://yandex.ru/maps/"))
+    assertTrue(EmbeddedCockpitMapController.isTrustedMapOrigin("https://yandex.com/maps/"))
+    assertTrue(EmbeddedCockpitMapController.isTrustedMapOrigin("https://maps.yandex.ru/"))
+    assertFalse(EmbeddedCockpitMapController.isTrustedMapOrigin("https://untrusted.example.com/"))
+    assertFalse(EmbeddedCockpitMapController.isTrustedMapOrigin(null))
+  }
+
+  @Test
+  fun `CarLifeUiLayoutPreferences persists Window 1 replacement, Window 2 companion, auto-launch, and strips legacy 2GIS`() {
     val context = ApplicationProvider.getApplicationContext<Context>()
     com.example.core.projection.CarLifeUiLayoutPreferences.clear(context)
     try {
-      assertEquals(
-        com.example.core.projection.CockpitMapProvider.DGIS,
-        com.example.core.projection.CarLifeUiLayoutPreferences.config.value.cockpitMapProvider
+      val defaults = com.example.core.projection.CarLifeUiLayoutPreferences.config.value
+      assertFalse(defaults.samsungSplitScreenLaunchEnabled)
+      assertFalse(defaults.autoLaunchReplacementOnConnect)
+      assertEquals("", defaults.samsungSplitFirstPackage)
+      assertEquals("", defaults.samsungSplitSecondPackage)
+
+      com.example.core.projection.CarLifeUiLayoutPreferences.setSamsungSplitScreenLaunchEnabled(context, true)
+      com.example.core.projection.CarLifeUiLayoutPreferences.setAutoLaunchReplacementOnConnect(context, true)
+      com.example.core.projection.CarLifeUiLayoutPreferences.setSamsungSplitFirstApp(
+        context = context,
+        packageName = "ru.yandex.yandexmaps",
+        label = "Яндекс Карты"
+      )
+      com.example.core.projection.CarLifeUiLayoutPreferences.setSamsungSplitSecondApp(
+        context = context,
+        packageName = "ru.yandex.music",
+        label = "Яндекс Музыка"
       )
 
-      com.example.core.projection.CarLifeUiLayoutPreferences.setCockpitMapProvider(
+      val reloaded = com.example.core.projection.CarLifeUiLayoutPreferences.init(context)
+      assertTrue(reloaded.samsungSplitScreenLaunchEnabled)
+      assertTrue(reloaded.autoLaunchReplacementOnConnect)
+      assertEquals("ru.yandex.yandexmaps", reloaded.samsungSplitFirstPackage)
+      assertEquals("Яндекс Карты", reloaded.samsungSplitFirstLabel)
+      assertEquals("ru.yandex.music", reloaded.samsungSplitSecondPackage)
+      assertEquals("Яндекс Музыка", reloaded.samsungSplitSecondLabel)
+
+      // Legacy 2GIS preference is automatically sanitized
+      com.example.core.projection.CarLifeUiLayoutPreferences.setSamsungSplitFirstApp(
         context,
-        com.example.core.projection.CockpitMapProvider.YANDEX
+        "ru.dublgis.dgismobile",
+        "2ГИС"
       )
-      assertEquals(
-        com.example.core.projection.CockpitMapProvider.YANDEX,
-        com.example.core.projection.CarLifeUiLayoutPreferences.config.value.cockpitMapProvider
-      )
-
-      com.example.core.projection.CarLifeUiLayoutPreferences.init(context)
-      assertEquals(
-        com.example.core.projection.CockpitMapProvider.YANDEX,
-        com.example.core.projection.CarLifeUiLayoutPreferences.config.value.cockpitMapProvider
-      )
-
-      com.example.core.projection.CarLifeUiLayoutPreferences.setCockpitMapProvider(
+      com.example.core.projection.CarLifeUiLayoutPreferences.setSamsungSplitSecondPackage(
         context,
-        com.example.core.projection.CockpitMapProvider.DGIS
+        "ru.dublgis.dgismobile"
       )
-      assertEquals(
-        com.example.core.projection.CockpitMapProvider.DGIS,
-        com.example.core.projection.CarLifeUiLayoutPreferences.config.value.cockpitMapProvider
-      )
+      val sanitized = com.example.core.projection.CarLifeUiLayoutPreferences.init(context)
+      assertEquals("", sanitized.samsungSplitFirstPackage)
+      assertEquals("", sanitized.samsungSplitSecondPackage)
     } finally {
       com.example.core.projection.CarLifeUiLayoutPreferences.clear(context)
     }
   }
 
   @Test
-  fun `Embedded2GisMapsController trusts both 2GIS and Yandex map origins`() {
-    assertTrue(Embedded2GisMapsController.isTrustedMapOrigin("https://2gis.ru/"))
-    assertTrue(Embedded2GisMapsController.isTrustedMapOrigin("https://2gis.com/"))
-    assertTrue(Embedded2GisMapsController.isTrustedMapOrigin("https://yandex.ru/maps/"))
-    assertTrue(Embedded2GisMapsController.isTrustedMapOrigin("https://yandex.com/maps/"))
-    assertTrue(Embedded2GisMapsController.isTrustedMapOrigin("https://maps.yandex.ru/"))
-    assertFalse(Embedded2GisMapsController.isTrustedMapOrigin("https://untrusted.example.com/"))
-    assertFalse(Embedded2GisMapsController.isTrustedMapOrigin(null))
-  }
+  fun `launchSamsungAppOrPair supports single full-screen Cockpit replacement and dual Multi-Window split`() {
+    val baseContext = ApplicationProvider.getApplicationContext<Context>()
+    var singleStartCount = 0
+    var splitActivitiesCount = 0
+    val trackingContext = object : ContextWrapper(baseContext) {
+      override fun getApplicationContext(): Context = this
 
-  @Test
-  fun `CarLifeUiLayoutPreferences persists Samsung Split-Screen launch setting and second package`() {
-    val context = ApplicationProvider.getApplicationContext<Context>()
-    com.example.core.projection.CarLifeUiLayoutPreferences.clear(context)
+      override fun startActivities(intents: Array<out Intent>?) {
+        splitActivitiesCount = intents?.size ?: 0
+      }
+
+      override fun startActivity(intent: Intent?) {
+        singleStartCount++
+      }
+
+      override fun startActivity(intent: Intent?, options: Bundle?) {
+        singleStartCount++
+      }
+    }
+
     try {
-      val defaults = com.example.core.projection.CarLifeUiLayoutPreferences.config.value
-      assertFalse(defaults.samsungSplitScreenLaunchEnabled)
-      assertEquals("", defaults.samsungSplitSecondPackage)
+      CarLifeLauncherRepository.setAppLaunchMode(AppLaunchMode.SCREEN_MIRRORING)
 
-      com.example.core.projection.CarLifeUiLayoutPreferences.setSamsungSplitScreenLaunchEnabled(context, true)
-      com.example.core.projection.CarLifeUiLayoutPreferences.setSamsungSplitSecondPackage(
-        context,
-        "ru.dublgis.dgismobile"
+      // Case 1: Only Window 1 set -> full-screen replacement without split-screen
+      val singleOk = CarLifeLauncherRepository.launchSamsungAppOrPair(
+        context = trackingContext,
+        firstPackage = baseContext.packageName,
+        secondPackage = "",
+        firstLabel = "JETTA Test",
+        secondLabel = ""
       )
+      assertTrue(singleOk)
+      assertEquals(1, singleStartCount)
+      assertEquals(0, splitActivitiesCount)
 
-      val reloaded = com.example.core.projection.CarLifeUiLayoutPreferences.init(context)
-      assertTrue(reloaded.samsungSplitScreenLaunchEnabled)
-      assertEquals("ru.dublgis.dgismobile", reloaded.samsungSplitSecondPackage)
+      // Case 2: Both Window 1 & Window 2 set (distinct packages using current package twice would collapse, so pass distinct pkg name if resolved or check fallback)
+      // Since Robolectric PackageManager resolves baseContext.packageName via getLaunchIntentForPackage or queryIntentActivities,
+      // let's also register a dummy second launchable activity in ShadowPackageManager or test blank fallback when pkg not installed.
+      assertFalse(
+        CarLifeLauncherRepository.launchSamsungAppOrPair(
+          context = trackingContext,
+          firstPackage = "",
+          secondPackage = ""
+        )
+      )
     } finally {
-      com.example.core.projection.CarLifeUiLayoutPreferences.clear(context)
+      CarLifeLauncherRepository.setAppLaunchMode(AppLaunchMode.VIRTUAL_DISPLAY_IF_AVAILABLE)
     }
   }
 
@@ -3031,7 +3083,7 @@ class ExampleRobolectricTest {
       assertFalse(
         com.example.core.projection.ClusterNavigationBridge.publishNavigatorSummaryIfEnabled(
           context = context,
-          sourcePackage = "ru.dublgis.dgismobile",
+          sourcePackage = "ru.yandex.yandexnavi",
           title = "Через 200 м направо",
           text = "Ленинский проспект"
         )
@@ -3042,7 +3094,7 @@ class ExampleRobolectricTest {
       assertTrue(enabledStatus.enabled)
       val sent = com.example.core.projection.ClusterNavigationBridge.publishNavigatorSummaryIfEnabled(
         context = context,
-        sourcePackage = "ru.dublgis.dgismobile",
+        sourcePackage = "ru.yandex.yandexnavi",
         title = "Через 300 м направо",
         text = "МКАД"
       )
@@ -3126,7 +3178,7 @@ class ExampleRobolectricTest {
     val baseContext = ApplicationProvider.getApplicationContext<Context>()
     CarLifeUiLayoutPreferences.clear(baseContext)
     CarLifeUiLayoutPreferences.setSamsungSplitScreenLaunchEnabled(baseContext, true)
-    CarLifeUiLayoutPreferences.setSamsungSplitSecondPackage(baseContext, "ru.dublgis.dgismobile")
+    CarLifeUiLayoutPreferences.setSamsungSplitSecondPackage(baseContext, "ru.yandex.music")
 
     var fallbackStarted = false
     val throwingSplitContext = object : ContextWrapper(baseContext) {

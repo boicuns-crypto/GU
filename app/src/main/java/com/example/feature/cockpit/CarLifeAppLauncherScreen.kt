@@ -40,6 +40,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -54,6 +55,8 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -95,9 +98,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.example.core.input.CarLifeAccessibilityService
+import com.example.core.projection.CarLifeUiLayoutConfig
 import com.example.core.projection.CarLifeUiLayoutPreferences
 import com.example.core.projection.CarLifeViewportCalculator
-import com.example.core.projection.CockpitMapProvider
 import com.example.core.projection.LayoutRectPx
 import com.example.core.projection.SplitScreenPair
 import com.example.core.projection.SplitScreenPairPreferences
@@ -329,13 +332,11 @@ object CarLifeLauncherRepository {
     private const val TAG = "CarLifeLauncherRepo"
 
     val PREFERRED_NAV_PACKAGES = listOf(
-        "ru.dublgis.dgismobile",
         "ru.yandex.yandexmaps",
         "ru.yandex.yandexnavi"
     )
 
     private val priorityPackages = listOf(
-        "ru.dublgis.dgismobile",
         "ru.yandex.yandexmaps",
         "ru.yandex.yandexnavi",
         "com.google.android.apps.maps",
@@ -398,22 +399,18 @@ object CarLifeLauncherRepository {
     }
 
     /**
-     * Resolves the user-selected Cockpit navigator ([CockpitMapProvider.DGIS] or [CockpitMapProvider.YANDEX])
+     * Resolves the Cockpit Yandex navigator (`ru.yandex.yandexmaps` or `ru.yandex.yandexnavi`)
      * and launches / brings it to front on [targetDisplayId] via Shizuku.
-     *
-     * @return `true` if the selected navigator app was found and launched via Shizuku, `false` otherwise
-     * (caller opens embedded Cockpit map WebView for that provider).
      */
     fun launchPreferredNavigatorOnShizuku(
         context: Context,
-        targetDisplayId: Int,
-        mapProvider: CockpitMapProvider = CarLifeUiLayoutPreferences.config.value.cockpitMapProvider
+        targetDisplayId: Int
     ): Boolean {
         if (targetDisplayId == Display.DEFAULT_DISPLAY) return false
         val pm = (context.applicationContext ?: context).packageManager
         val cached = _installedApps.value
 
-        for (pkg in mapProvider.packageNames) {
+        for (pkg in PREFERRED_NAV_PACKAGES) {
             val fromCache = cached.firstOrNull { it.packageName == pkg }
             val resolvedActivity = fromCache?.activityName
                 ?: runCatching { pm.getLaunchIntentForPackage(pkg)?.component?.className }.getOrNull()
@@ -434,7 +431,7 @@ object CarLifeLauncherRepository {
                 )
                 if (launched) {
                     lastLaunchedShizukuPackage = pkg
-                    val label = fromCache?.label ?: mapProvider.label
+                    val label = fromCache?.label ?: "Яндекс Карты"
                     SplitScreenPairPreferences.recordRecentApp(pkg, label)
                     _lastLaunchStatus.value = "Shizuku Карта: $label ($pkg) -> VD #$targetDisplayId"
                     onShizukuAppLaunchedOnVirtualDisplay?.invoke(targetDisplayId)
@@ -447,7 +444,7 @@ object CarLifeLauncherRepository {
 
     /**
      * Launches a saved [SplitScreenPair] onto [targetDisplayId] using exact non-overlapping
-     * split bounds (`computeSplitScreenBounds`) so neither pane clips edges or covers pinned panels.
+     * split bounds (`computeSplitScreenBounds`) or full content bounds for a single-app replacement.
      */
     fun launchSplitScreenPairOnShizuku(
         context: Context,
@@ -458,18 +455,11 @@ object CarLifeLauncherRepository {
         val pm = (context.applicationContext ?: context).packageManager
         val cached = _installedApps.value
         val container = computeShizukuContentBounds()
-        val splitGeo = CarLifeViewportCalculator.computeSplitScreenBounds(
-            containerRect = container,
-            primaryFraction = pair.primaryFraction,
-            gapPx = 8
-        )
-
-        var anyLaunched = false
+        val isSingleApp = pair.secondaryPackage.isBlank() ||
+            pair.secondaryPackage.equals(pair.primaryPackage, ignoreCase = true)
 
         fun launchSlot(pkg: String, bounds: LayoutRectPx): Boolean {
-            if (pkg == SplitScreenPairPreferences.SLOT_APP_MEDIA ||
-                pkg == SplitScreenPairPreferences.SLOT_APP_2GIS_EMBEDDED
-            ) {
+            if (pkg.isBlank() || pkg == SplitScreenPairPreferences.SLOT_APP_MEDIA) {
                 return false
             }
             val fromCache = cached.firstOrNull { it.packageName == pkg }
@@ -491,13 +481,23 @@ object CarLifeLauncherRepository {
             )
             if (ok) {
                 lastLaunchedShizukuPackage = pkg
-                anyLaunched = true
             }
             return ok
         }
 
-        launchSlot(pair.primaryPackage, splitGeo.primaryPaneRect)
-        launchSlot(pair.secondaryPackage, splitGeo.secondaryPaneRect)
+        val anyLaunched = if (isSingleApp) {
+            val targetPkg = pair.primaryPackage.ifBlank { pair.secondaryPackage }
+            launchSlot(targetPkg, container)
+        } else {
+            val splitGeo = CarLifeViewportCalculator.computeSplitScreenBounds(
+                containerRect = container,
+                primaryFraction = pair.primaryFraction,
+                gapPx = 8
+            )
+            val firstOk = launchSlot(pair.primaryPackage, splitGeo.primaryPaneRect)
+            val secondOk = launchSlot(pair.secondaryPackage, splitGeo.secondaryPaneRect)
+            firstOk || secondOk
+        }
         if (anyLaunched) {
             _lastLaunchStatus.value = "Split-Screen: ${pair.name} -> VD #$targetDisplayId"
             onShizukuAppLaunchedOnVirtualDisplay?.invoke(targetDisplayId)
@@ -506,16 +506,15 @@ object CarLifeLauncherRepository {
     }
 
     /**
-     * Best-effort launch of the selected navigator ([CockpitMapProvider]) on the default phone display
+     * Best-effort launch of Yandex Maps / Navigator on the default phone display
      * (used when pressing the steering-wheel NAVI button in `MIRRORING` mode).
      */
     fun launchPreferredNavigatorOnDefaultDisplay(
-        context: Context,
-        mapProvider: CockpitMapProvider = CarLifeUiLayoutPreferences.config.value.cockpitMapProvider
+        context: Context
     ): Boolean {
         val appCtx = context.applicationContext ?: context
         val pm = appCtx.packageManager
-        for (pkg in mapProvider.packageNames) {
+        for (pkg in PREFERRED_NAV_PACKAGES) {
             val launchIntent = runCatching { pm.getLaunchIntentForPackage(pkg) }.getOrNull()
             if (launchIntent != null) {
                 launchIntent.addFlags(
@@ -526,8 +525,8 @@ object CarLifeLauncherRepository {
                     true
                 }.getOrDefault(false)
                 if (started) {
-                    SplitScreenPairPreferences.recordRecentApp(pkg, mapProvider.label)
-                    _lastLaunchStatus.value = "Навигация ${mapProvider.label} ($pkg) открыта на экране телефона"
+                    SplitScreenPairPreferences.recordRecentApp(pkg, "Яндекс Карты")
+                    _lastLaunchStatus.value = "Навигация ($pkg) открыта на экране телефона"
                     return true
                 }
             }
@@ -688,6 +687,122 @@ object CarLifeLauncherRepository {
     }
 
     /**
+     * Resolves a human-readable display name for [packageName] from cached apps or [PackageManager].
+     */
+    fun resolveAppDisplayName(
+        context: Context,
+        packageName: String,
+        preferredLabel: String = ""
+    ): String {
+        val cleanPkg = packageName.trim()
+        if (cleanPkg.isBlank()) return ""
+        if (preferredLabel.isNotBlank()) return preferredLabel.trim()
+        _installedApps.value.firstOrNull { it.packageName == cleanPkg }?.let { return it.label }
+        val pm = (context.applicationContext ?: context).packageManager
+        val appLabel = runCatching {
+            val info = pm.getApplicationInfo(cleanPkg, 0)
+            pm.getApplicationLabel(info)?.toString()?.trim()
+        }.getOrNull()
+        return appLabel?.takeIf { it.isNotBlank() } ?: cleanPkg
+    }
+
+    /**
+     * Launches a configurable replacement for JETTA Connect Cockpit using Option 1 / Option 3:
+     * - If both [firstPackage] and [secondPackage] are non-blank (and distinct), launches BOTH apps
+     *   in standard Samsung Multi-Window Split-Screen without Cockpit occupying Window 1.
+     * - If only [firstPackage] is non-blank, launches that single app full-screen instead of Cockpit.
+     * - If [firstPackage] is blank (JETTA Connect Cockpit stays in Window 1) and [secondPackage] is non-blank,
+     *   toggles standard Samsung Split-Screen and opens [secondPackage] adjacent to JETTA Connect.
+     */
+    fun launchSamsungAppOrPair(
+        context: Context,
+        firstPackage: String = CarLifeUiLayoutPreferences.config.value.samsungSplitFirstPackage,
+        secondPackage: String = CarLifeUiLayoutPreferences.config.value.samsungSplitSecondPackage,
+        firstLabel: String = CarLifeUiLayoutPreferences.config.value.samsungSplitFirstLabel,
+        secondLabel: String = CarLifeUiLayoutPreferences.config.value.samsungSplitSecondLabel,
+        targetDisplayId: Int = Display.DEFAULT_DISPLAY
+    ): Boolean {
+        val firstPkg = firstPackage.trim()
+        val secondPkg = secondPackage.trim()
+        if (firstPkg.isBlank() && secondPkg.isBlank()) {
+            return false
+        }
+
+        val resolvedFirstName = resolveAppDisplayName(context, firstPkg, firstLabel)
+        val resolvedSecondName = resolveAppDisplayName(context, secondPkg, secondLabel)
+
+        if (_appLaunchMode.value == AppLaunchMode.SHIZUKU_VIRTUAL_DISPLAY &&
+            targetDisplayId != Display.DEFAULT_DISPLAY
+        ) {
+            val syntheticPair = SplitScreenPair(
+                id = "samsung_pair_active",
+                name = if (secondPkg.isBlank()) resolvedFirstName else "$resolvedFirstName + $resolvedSecondName",
+                primaryPackage = firstPkg,
+                primaryLabel = resolvedFirstName.ifBlank { "Кокпит" },
+                secondaryPackage = secondPkg,
+                secondaryLabel = resolvedSecondName.ifBlank { "1 окно" },
+                primaryFraction = if (secondPkg.isBlank()) 1.0f else 0.50f,
+                isPreset = false
+            )
+            if (launchSplitScreenPairOnShizuku(context, syntheticPair, targetDisplayId)) {
+                return true
+            }
+        }
+
+        // Case 1: Only Window 1 is configured -> replace Cockpit with a single full-screen app
+        if (firstPkg.isNotBlank() && (secondPkg.isBlank() || secondPkg.equals(firstPkg, ignoreCase = true))) {
+            val singleIntent = buildSamsungSplitIntent(
+                context = context,
+                packageName = firstPkg,
+                adjacent = false
+            )
+            if (singleIntent == null) {
+                val msg = "Приложение $resolvedFirstName ($firstPkg) не установлено"
+                _lastLaunchStatus.value = msg
+                showLaunchToast(context, msg)
+                return false
+            }
+            return runCatching {
+                startOnDefaultDisplayWithoutOptions(context, singleIntent)
+                SplitScreenPairPreferences.recordRecentApp(firstPkg, resolvedFirstName)
+                _lastLaunchStatus.value = "Заменено вместо Кокпита: $resolvedFirstName"
+                true
+            }.onFailure { err ->
+                val msg = "Ошибка запуска $resolvedFirstName: ${err.message ?: err.javaClass.simpleName}"
+                _lastLaunchStatus.value = msg
+                showLaunchToast(context, msg)
+            }.getOrDefault(false)
+        }
+
+        // Case 2: Both Window 1 and Window 2 are external apps -> launch both in Samsung Split-Screen
+        if (firstPkg.isNotBlank() && secondPkg.isNotBlank()) {
+            val cachedFirstActivity = _installedApps.value
+                .firstOrNull { it.packageName == firstPkg }?.activityName.orEmpty()
+            val primaryApp = InstalledAppInfo(
+                label = resolvedFirstName,
+                packageName = firstPkg,
+                activityName = cachedFirstActivity,
+                iconBitmap = null
+            )
+            return launchInSamsungSplitScreen(
+                context = context,
+                primaryApp = primaryApp,
+                secondPackage = secondPkg,
+                secondLabel = resolvedSecondName
+            )
+        }
+
+        // Case 3: Window 1 is JETTA Connect Cockpit (""), Window 2 is external -> split beside JETTA Connect
+        return triggerSamsungStandardSplitFromSettings(
+            context = context,
+            firstPackage = "",
+            secondPackage = secondPkg,
+            firstLabel = "",
+            secondLabel = resolvedSecondName
+        )
+    }
+
+    /**
      * Launches [primaryApp] using standard Android / Samsung One UI Multi-Window Split-Screen:
      * - If a companion [secondPackage] is selected (different from [primaryApp]), starts both apps
      *   with `FLAG_ACTIVITY_NEW_TASK` + `FLAG_ACTIVITY_LAUNCH_ADJACENT`.
@@ -697,7 +812,8 @@ object CarLifeLauncherRepository {
     fun launchInSamsungSplitScreen(
         context: Context,
         primaryApp: InstalledAppInfo,
-        secondPackage: String = CarLifeUiLayoutPreferences.config.value.samsungSplitSecondPackage
+        secondPackage: String = CarLifeUiLayoutPreferences.config.value.samsungSplitSecondPackage,
+        secondLabel: String = CarLifeUiLayoutPreferences.config.value.samsungSplitSecondLabel
     ): Boolean {
         val appCtx = resolveDefaultDisplayContext(context)
         val companionPkg = secondPackage.trim()
@@ -705,6 +821,7 @@ object CarLifeLauncherRepository {
             !companionPkg.equals(primaryApp.packageName, ignoreCase = true)
 
         if (hasSeparateCompanion) {
+            val resolvedSecondName = resolveAppDisplayName(context, companionPkg, secondLabel)
             val primaryIntent = buildSamsungSplitIntent(
                 context = context,
                 packageName = primaryApp.packageName,
@@ -722,7 +839,7 @@ object CarLifeLauncherRepository {
                     true
                 }.getOrDefault(false)
                 if (startedBoth) {
-                    _lastLaunchStatus.value = "Samsung Split-Screen: ${primaryApp.label} + $companionPkg"
+                    _lastLaunchStatus.value = "Samsung Split-Screen: ${primaryApp.label} + $resolvedSecondName"
                     return true
                 }
                 val primaryStarted = runCatching {
@@ -735,7 +852,7 @@ object CarLifeLauncherRepository {
                     Handler(Looper.getMainLooper()).postDelayed({
                         runCatching { startOnDefaultDisplayWithoutOptions(context, secondIntent) }
                     }, 240L)
-                    _lastLaunchStatus.value = "Samsung Split-Screen: ${primaryApp.label} + $companionPkg"
+                    _lastLaunchStatus.value = "Samsung Split-Screen: ${primaryApp.label} + $resolvedSecondName"
                     return true
                 }
             }
@@ -768,24 +885,38 @@ object CarLifeLauncherRepository {
     }
 
     /**
-     * Manually activates standard Samsung Split-Screen from Settings and optionally opens the
-     * selected companion app in the adjacent pane.
+     * Manually activates standard Samsung Split-Screen from Settings or Cockpit replacement banner.
+     * Supports both launching an external Window 1 + Window 2 pair and splitting beside JETTA Connect.
      */
     fun triggerSamsungStandardSplitFromSettings(
         context: Context,
-        secondPackage: String = CarLifeUiLayoutPreferences.config.value.samsungSplitSecondPackage
+        firstPackage: String = CarLifeUiLayoutPreferences.config.value.samsungSplitFirstPackage,
+        secondPackage: String = CarLifeUiLayoutPreferences.config.value.samsungSplitSecondPackage,
+        firstLabel: String = CarLifeUiLayoutPreferences.config.value.samsungSplitFirstLabel,
+        secondLabel: String = CarLifeUiLayoutPreferences.config.value.samsungSplitSecondLabel
     ): Boolean {
+        val cleanFirst = firstPackage.trim()
+        val cleanSecond = secondPackage.trim()
+        if (cleanFirst.isNotBlank()) {
+            return launchSamsungAppOrPair(
+                context = context,
+                firstPackage = cleanFirst,
+                secondPackage = cleanSecond,
+                firstLabel = firstLabel,
+                secondLabel = secondLabel
+            )
+        }
         val svc = CarLifeAccessibilityService.instance
         val toggled = runCatching { svc?.performToggleSplitScreenAction() == true }.getOrDefault(false)
-        val pkg = secondPackage.trim()
-        if (pkg.isNotBlank()) {
-            val secondIntent = buildSamsungSplitIntent(context, pkg, adjacent = true)
+        if (cleanSecond.isNotBlank()) {
+            val secondIntent = buildSamsungSplitIntent(context, cleanSecond, adjacent = true)
             if (secondIntent != null) {
                 val delayMs = if (toggled) 260L else 0L
                 Handler(Looper.getMainLooper()).postDelayed({
                     runCatching { startOnDefaultDisplayWithoutOptions(context, secondIntent) }
                 }, delayMs)
-                _lastLaunchStatus.value = "Samsung Split-Screen: открыто окно $pkg"
+                val secondName = resolveAppDisplayName(context, cleanSecond, secondLabel)
+                _lastLaunchStatus.value = "Samsung Split-Screen: открыто окно $secondName"
                 return true
             }
         }
@@ -793,7 +924,7 @@ object CarLifeLauncherRepository {
             _lastLaunchStatus.value = "Стандартный режим разделения экрана Samsung активирован"
             return true
         }
-        val hint = "Включите Спецвозможности JETTA Connect или выберите второе приложение для запуска рядом"
+        val hint = "Выберите приложение вместо Кокпита / второе окно или включите Спецвозможности JETTA Connect"
         _lastLaunchStatus.value = hint
         showLaunchToast(context, hint)
         return false
@@ -970,7 +1101,7 @@ object CarLifeLauncherRepository {
  *   `JETTA VS7` badge, Day/Night button, separated «Домой» / «Назад» / «Карта» keys, and VW Music Player (`⏮ ⏯ ⏭`).
  * - **Right Panel (`x = 250..1280`)**:
  *   - `APP_GRID`: «Пары для раздельного экрана» quick switcher + `4×3` App Grid.
- *   - `EMBEDDED_MAP`: persistent embedded 2ГИС WebView (`https://2gis.ru/`).
+ *   - `EMBEDDED_MAP`: persistent embedded Яндекс Карты WebView (`https://yandex.ru/maps/`).
  *   - `SPLIT_SCREEN`: side-by-side dual pane inside the remaining `1280×720` area without overlap.
  */
 @Composable
@@ -994,7 +1125,8 @@ fun CarLifeAppLauncherScreen(
     val apps by CarLifeLauncherRepository.installedApps.collectAsState()
     val activeRightPane by CockpitUiStateController.activeRightPane.collectAsState()
     val activeSplitPair by CockpitUiStateController.activeSplitPair.collectAsState()
-    val mapController = remember { Embedded2GisMapsController() }
+    val splitScenarios by SplitScreenPairPreferences.pairs.collectAsState()
+    val mapController = remember { EmbeddedCockpitMapController() }
 
     var selectedFilter by remember {
         mutableIntStateOf(LauncherFilterPreferences.loadSelectedFilter(context))
@@ -1010,16 +1142,8 @@ fun CarLifeAppLauncherScreen(
         CarLifeLauncherRepository.loadInstalledApps(context)
     }
 
-    val splitUsesEmbedded2Gis = activeRightPane == CockpitRightPane.SPLIT_SCREEN &&
-        activeSplitPair?.let {
-            it.primaryPackage == SplitScreenPairPreferences.PKG_2GIS ||
-                it.primaryPackage == SplitScreenPairPreferences.SLOT_APP_2GIS_EMBEDDED ||
-                it.secondaryPackage == SplitScreenPairPreferences.PKG_2GIS ||
-                it.secondaryPackage == SplitScreenPairPreferences.SLOT_APP_2GIS_EMBEDDED
-        } == true
-
-    LaunchedEffect(activeRightPane, splitUsesEmbedded2Gis) {
-        if (activeRightPane == CockpitRightPane.EMBEDDED_MAP || splitUsesEmbedded2Gis) {
+    LaunchedEffect(activeRightPane) {
+        if (activeRightPane == CockpitRightPane.EMBEDDED_MAP) {
             hasEverOpenedEmbeddedMap = true
         }
     }
@@ -1066,8 +1190,7 @@ fun CarLifeAppLauncherScreen(
             } else if (isShizukuMode && virtualDisplayId != Display.DEFAULT_DISPLAY) {
                 val launchedNative = CarLifeLauncherRepository.launchPreferredNavigatorOnShizuku(
                     context = context,
-                    targetDisplayId = virtualDisplayId,
-                    mapProvider = layoutConfig.cockpitMapProvider
+                    targetDisplayId = virtualDisplayId
                 )
                 if (!launchedNative) {
                     hasEverOpenedEmbeddedMap = true
@@ -1156,7 +1279,7 @@ fun CarLifeAppLauncherScreen(
 
                         Box(modifier = contentModifier) {
                             if ((hasEverOpenedEmbeddedMap || isEmbeddedMapVisible) && !isSplitScreenVisible) {
-                                Embedded2GisMapsPane(
+                                EmbeddedCockpitMapPane(
                                     isVisible = isEmbeddedMapVisible,
                                     controller = mapController,
                                     onCloseToGrid = { CockpitUiStateController.showGrid() },
@@ -1175,7 +1298,6 @@ fun CarLifeAppLauncherScreen(
                                     installedApps = apps,
                                     isShizukuMode = isShizukuMode,
                                     virtualDisplayId = virtualDisplayId,
-                                    mapController = mapController,
                                     onPlayPause = onPlayPause,
                                     onNextTrack = onNextTrack,
                                     onPreviousTrack = onPreviousTrack,
@@ -1210,12 +1332,11 @@ fun CarLifeAppLauncherScreen(
                             } else if (!isEmbeddedMapVisible) {
                                 InstalledAppsGridPanel(
                                     apps = filteredApps,
+                                    allApps = apps,
                                     totalAppCount = apps.size,
                                     selectedFilter = selectedFilter,
-                                    selectedMapProvider = layoutConfig.cockpitMapProvider,
-                                    onSelectMapProvider = { provider ->
-                                        CarLifeUiLayoutPreferences.setCockpitMapProvider(context, provider)
-                                    },
+                                    layoutConfig = layoutConfig,
+                                    splitScenarios = splitScenarios,
                                     isWideScreen = true,
                                     onSelectFilter = updateSelectedFilter,
                                     onRefreshApps = {
@@ -1229,6 +1350,40 @@ fun CarLifeAppLauncherScreen(
                                             app = app,
                                             targetDisplayId = virtualDisplayId
                                         )
+                                    },
+                                    onLaunchReplacement = {
+                                        CarLifeLauncherRepository.launchSamsungAppOrPair(
+                                            context = context,
+                                            firstPackage = layoutConfig.samsungSplitFirstPackage,
+                                            secondPackage = layoutConfig.samsungSplitSecondPackage,
+                                            firstLabel = layoutConfig.samsungSplitFirstLabel,
+                                            secondLabel = layoutConfig.samsungSplitSecondLabel,
+                                            targetDisplayId = virtualDisplayId
+                                        )
+                                    },
+                                    onLaunchScenario = { pair ->
+                                        SplitScreenPairPreferences.setActivePair(context, pair.id)
+                                        CarLifeLauncherRepository.launchSamsungAppOrPair(
+                                            context = context,
+                                            firstPackage = pair.primaryPackage,
+                                            secondPackage = pair.secondaryPackage,
+                                            firstLabel = pair.primaryLabel,
+                                            secondLabel = pair.secondaryLabel,
+                                            targetDisplayId = virtualDisplayId
+                                        )
+                                    },
+                                    onAddScenario = { name, pPkg, pLabel, sPkg, sLabel ->
+                                        SplitScreenPairPreferences.saveNewPair(
+                                            context = context,
+                                            name = name,
+                                            primaryPackage = pPkg,
+                                            primaryLabel = pLabel,
+                                            secondaryPackage = sPkg,
+                                            secondaryLabel = sLabel
+                                        )
+                                    },
+                                    onDeleteScenario = { pairId ->
+                                        SplitScreenPairPreferences.deletePair(context, pairId)
                                     },
                                     modifier = Modifier
                                         .fillMaxSize()
@@ -1285,7 +1440,7 @@ fun CarLifeAppLauncherScreen(
 
                         Box(modifier = compactContentModifier) {
                             if ((hasEverOpenedEmbeddedMap || isEmbeddedMapVisible) && !isSplitScreenVisible) {
-                                Embedded2GisMapsPane(
+                                EmbeddedCockpitMapPane(
                                     isVisible = isEmbeddedMapVisible,
                                     controller = mapController,
                                     onCloseToGrid = { CockpitUiStateController.showGrid() },
@@ -1304,7 +1459,6 @@ fun CarLifeAppLauncherScreen(
                                     installedApps = apps,
                                     isShizukuMode = isShizukuMode,
                                     virtualDisplayId = virtualDisplayId,
-                                    mapController = mapController,
                                     onPlayPause = onPlayPause,
                                     onNextTrack = onNextTrack,
                                     onPreviousTrack = onPreviousTrack,
@@ -1339,12 +1493,11 @@ fun CarLifeAppLauncherScreen(
                             } else if (!isEmbeddedMapVisible) {
                                 InstalledAppsGridPanel(
                                     apps = filteredApps,
+                                    allApps = apps,
                                     totalAppCount = apps.size,
                                     selectedFilter = selectedFilter,
-                                    selectedMapProvider = layoutConfig.cockpitMapProvider,
-                                    onSelectMapProvider = { provider ->
-                                        CarLifeUiLayoutPreferences.setCockpitMapProvider(context, provider)
-                                    },
+                                    layoutConfig = layoutConfig,
+                                    splitScenarios = splitScenarios,
                                     isWideScreen = false,
                                     onSelectFilter = updateSelectedFilter,
                                     onRefreshApps = {
@@ -1358,6 +1511,40 @@ fun CarLifeAppLauncherScreen(
                                             app = app,
                                             targetDisplayId = virtualDisplayId
                                         )
+                                    },
+                                    onLaunchReplacement = {
+                                        CarLifeLauncherRepository.launchSamsungAppOrPair(
+                                            context = context,
+                                            firstPackage = layoutConfig.samsungSplitFirstPackage,
+                                            secondPackage = layoutConfig.samsungSplitSecondPackage,
+                                            firstLabel = layoutConfig.samsungSplitFirstLabel,
+                                            secondLabel = layoutConfig.samsungSplitSecondLabel,
+                                            targetDisplayId = virtualDisplayId
+                                        )
+                                    },
+                                    onLaunchScenario = { pair ->
+                                        SplitScreenPairPreferences.setActivePair(context, pair.id)
+                                        CarLifeLauncherRepository.launchSamsungAppOrPair(
+                                            context = context,
+                                            firstPackage = pair.primaryPackage,
+                                            secondPackage = pair.secondaryPackage,
+                                            firstLabel = pair.primaryLabel,
+                                            secondLabel = pair.secondaryLabel,
+                                            targetDisplayId = virtualDisplayId
+                                        )
+                                    },
+                                    onAddScenario = { name, pPkg, pLabel, sPkg, sLabel ->
+                                        SplitScreenPairPreferences.saveNewPair(
+                                            context = context,
+                                            name = name,
+                                            primaryPackage = pPkg,
+                                            primaryLabel = pLabel,
+                                            secondaryPackage = sPkg,
+                                            secondaryLabel = sLabel
+                                        )
+                                    },
+                                    onDeleteScenario = { pairId ->
+                                        SplitScreenPairPreferences.deletePair(context, pairId)
                                     },
                                     modifier = Modifier
                                         .fillMaxSize()
@@ -1566,18 +1753,25 @@ private fun CompactTopDockBar(
 @Composable
 private fun InstalledAppsGridPanel(
     apps: List<InstalledAppInfo>,
+    allApps: List<InstalledAppInfo>,
     totalAppCount: Int,
     selectedFilter: Int,
-    selectedMapProvider: CockpitMapProvider,
-    onSelectMapProvider: (CockpitMapProvider) -> Unit,
+    layoutConfig: CarLifeUiLayoutConfig,
+    splitScenarios: List<SplitScreenPair>,
     isWideScreen: Boolean,
     onSelectFilter: (Int) -> Unit,
     onRefreshApps: () -> Unit,
     onLaunchApp: (InstalledAppInfo) -> Unit,
+    onLaunchReplacement: () -> Unit,
+    onLaunchScenario: (SplitScreenPair) -> Unit,
+    onAddScenario: (String, String, String, String, String) -> Unit,
+    onDeleteScenario: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val colorScheme = MaterialTheme.colorScheme
     val vw = MaterialTheme.vwColors
+    var showAddScenarioDialog by remember { mutableStateOf(false) }
 
     Card(
         modifier = modifier.fillMaxSize(),
@@ -1587,7 +1781,6 @@ private fun InstalledAppsGridPanel(
         border = BorderStroke(1.dp, colorScheme.outline)
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-            val showInlineMapToggle = maxWidth >= 420.dp
             val gridColumns = when {
                 maxWidth >= 420.dp -> 6
                 maxWidth >= 340.dp -> 5
@@ -1625,12 +1818,6 @@ private fun InstalledAppsGridPanel(
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            if (showInlineMapToggle) {
-                                CockpitMapProviderSelectorPill(
-                                    selectedProvider = selectedMapProvider,
-                                    onSelectProvider = onSelectMapProvider
-                                )
-                            }
                             FilterTabChip(
                                 label = "Авто",
                                 selected = selectedFilter == LauncherFilterPreferences.FILTER_AUTO,
@@ -1665,21 +1852,195 @@ private fun InstalledAppsGridPanel(
                         }
                     }
 
-                    if (!showInlineMapToggle) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                    // Option 1: quick banner when an external Window 1 (instead of Cockpit) is configured
+                    if (layoutConfig.samsungSplitFirstPackage.isNotBlank() ||
+                        layoutConfig.samsungSplitSecondPackage.isNotBlank()
+                    ) {
+                        val firstTitle = if (layoutConfig.samsungSplitFirstPackage.isBlank()) {
+                            "Кокпит"
+                        } else {
+                            CarLifeLauncherRepository.resolveAppDisplayName(
+                                context = context,
+                                packageName = layoutConfig.samsungSplitFirstPackage,
+                                preferredLabel = layoutConfig.samsungSplitFirstLabel
+                            )
+                        }
+                        val secondTitle = if (layoutConfig.samsungSplitSecondPackage.isBlank()) {
+                            ""
+                        } else {
+                            CarLifeLauncherRepository.resolveAppDisplayName(
+                                context = context,
+                                packageName = layoutConfig.samsungSplitSecondPackage,
+                                preferredLabel = layoutConfig.samsungSplitSecondLabel
+                            )
+                        }
+                        val pairSummary = if (secondTitle.isBlank()) {
+                            firstTitle
+                        } else {
+                            "$firstTitle + $secondTitle"
+                        }
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(onClick = onLaunchReplacement)
+                                .testTag("launch_cockpit_replacement_banner"),
+                            color = colorScheme.primaryContainer.copy(alpha = 0.55f),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, colorScheme.primary.copy(alpha = 0.45f))
                         ) {
-                            Text(
-                                text = "Карта для кнопки «Карта»:",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colorScheme.onSurfaceVariant
-                            )
-                            CockpitMapProviderSelectorPill(
-                                selectedProvider = selectedMapProvider,
-                                onSelectProvider = onSelectMapProvider
-                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (layoutConfig.samsungSplitFirstPackage.isNotBlank()) {
+                                            "Вместо Кокпита: $pairSummary"
+                                        } else {
+                                            "Пара Samsung: $pairSummary"
+                                        },
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = FontWeight.SemiBold
+                                        ),
+                                        color = colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = if (layoutConfig.autoLaunchReplacementOnConnect) {
+                                            "Автозапуск при USB включён • Нажмите для запуска сейчас"
+                                        } else {
+                                            "Нажмите, чтобы открыть сразу в разделении / вместо Кокпита"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Surface(
+                                    color = colorScheme.primary,
+                                    shape = RoundedCornerShape(8.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.PlayArrow,
+                                            contentDescription = "Запустить",
+                                            tint = colorScheme.onPrimary,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            text = "Открыть",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontWeight = FontWeight.SemiBold
+                                            ),
+                                            color = colorScheme.onPrimary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Option 3: Quick scenarios strip (dual apps or single app instead of Cockpit)
+                    LazyRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("cockpit_scenarios_bar"),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        lazyItems(
+                            items = splitScenarios,
+                            key = { it.id }
+                        ) { scenario ->
+                            Surface(
+                                modifier = Modifier
+                                    .heightIn(min = 38.dp)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .clickable { onLaunchScenario(scenario) }
+                                    .testTag("scenario_chip_${scenario.id}"),
+                                color = colorScheme.surfaceVariant,
+                                shape = RoundedCornerShape(9.dp),
+                                border = BorderStroke(1.dp, colorScheme.outline)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.PlayArrow,
+                                        contentDescription = null,
+                                        tint = vw.accentBlue,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = scenario.name,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontFamily = FontFamily.SansSerif,
+                                            fontWeight = FontWeight.SemiBold
+                                        ),
+                                        color = colorScheme.onSurface,
+                                        maxLines = 1
+                                    )
+                                    if (!scenario.isPreset) {
+                                        Icon(
+                                            imageVector = Icons.Default.Close,
+                                            contentDescription = "Удалить сценарий ${scenario.name}",
+                                            tint = colorScheme.onSurfaceVariant,
+                                            modifier = Modifier
+                                                .size(16.dp)
+                                                .clip(CircleShape)
+                                                .clickable { onDeleteScenario(scenario.id) }
+                                                .testTag("delete_scenario_${scenario.id}")
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        item(key = "add_scenario_btn") {
+                            Surface(
+                                modifier = Modifier
+                                    .heightIn(min = 38.dp)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .clickable { showAddScenarioDialog = true }
+                                    .testTag("add_scenario_button"),
+                                color = colorScheme.primaryContainer.copy(alpha = 0.55f),
+                                shape = RoundedCornerShape(9.dp),
+                                border = BorderStroke(1.dp, colorScheme.primary.copy(alpha = 0.5f))
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Add,
+                                        contentDescription = "Создать сценарий",
+                                        tint = colorScheme.primary,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = "Сценарий",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontFamily = FontFamily.SansSerif,
+                                            fontWeight = FontWeight.SemiBold
+                                        ),
+                                        color = colorScheme.primary,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -1748,50 +2109,220 @@ private fun InstalledAppsGridPanel(
             }
         }
     }
+
+    if (showAddScenarioDialog) {
+        CreateSplitScenarioDialog(
+            installedApps = allApps.ifEmpty { apps },
+            onDismiss = { showAddScenarioDialog = false },
+            onSave = { name, pPkg, pLabel, sPkg, sLabel ->
+                onAddScenario(name, pPkg, pLabel, sPkg, sLabel)
+                showAddScenarioDialog = false
+            }
+        )
+    }
 }
 
 @Composable
-private fun CockpitMapProviderSelectorPill(
-    selectedProvider: CockpitMapProvider,
-    onSelectProvider: (CockpitMapProvider) -> Unit,
-    modifier: Modifier = Modifier
+private fun CreateSplitScenarioDialog(
+    installedApps: List<InstalledAppInfo>,
+    onDismiss: () -> Unit,
+    onSave: (String, String, String, String, String) -> Unit
 ) {
     val colorScheme = MaterialTheme.colorScheme
-    Surface(
-        modifier = modifier.testTag("cockpit_map_provider_selector"),
-        shape = RoundedCornerShape(9.dp),
-        color = colorScheme.surfaceVariant,
-        border = BorderStroke(1.dp, colorScheme.outline)
-    ) {
-        Row(
-            modifier = Modifier.padding(2.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            CockpitMapProvider.entries.forEach { provider ->
-                val selected = selectedProvider == provider
-                Surface(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(7.dp))
-                        .clickable { onSelectProvider(provider) }
-                        .testTag("cockpit_map_provider_${provider.id}"),
-                    color = if (selected) colorScheme.primary else Color.Transparent,
-                    shape = RoundedCornerShape(7.dp)
-                ) {
-                    Text(
-                        text = provider.shortLabel,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = FontFamily.SansSerif,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-                        ),
-                        color = if (selected) colorScheme.onPrimary else colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                    )
-                }
-            }
+    var searchQuery by remember { mutableStateOf("") }
+    var editingSlot by remember { mutableIntStateOf(1) }
+    var firstPkg by remember { mutableStateOf(SplitScreenPairPreferences.PKG_YANDEX_MAPS) }
+    var firstLabel by remember { mutableStateOf("Яндекс Карты") }
+    var secondPkg by remember { mutableStateOf("") }
+    var secondLabel by remember { mutableStateOf("Только 1 окно") }
+
+    val filtered = remember(installedApps, searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        if (q.isEmpty()) installedApps
+        else installedApps.filter {
+            it.label.lowercase().contains(q) || it.packageName.lowercase().contains(q)
         }
     }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "Новый сценарий вместо Кокпита",
+                style = MaterialTheme.typography.titleMedium
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { editingSlot = 1 }
+                            .testTag("scenario_slot_1_btn"),
+                        color = if (editingSlot == 1) colorScheme.primaryContainer else colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, if (editingSlot == 1) colorScheme.primary else colorScheme.outline)
+                    ) {
+                        Column(modifier = Modifier.padding(8.dp)) {
+                            Text("Окно 1 (вместо Кокпита)", style = MaterialTheme.typography.labelSmall, color = colorScheme.onSurfaceVariant)
+                            Text(
+                                text = firstLabel.ifBlank { "Кокпит" },
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { editingSlot = 2 }
+                            .testTag("scenario_slot_2_btn"),
+                        color = if (editingSlot == 2) colorScheme.primaryContainer else colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, if (editingSlot == 2) colorScheme.primary else colorScheme.outline)
+                    ) {
+                        Column(modifier = Modifier.padding(8.dp)) {
+                            Text("Окно 2 (рядом)", style = MaterialTheme.typography.labelSmall, color = colorScheme.onSurfaceVariant)
+                            Text(
+                                text = if (secondPkg.isBlank()) "Только 1 окно" else secondLabel,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text("Поиск приложения…") },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("scenario_app_search_input")
+                )
+
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(220.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    item(key = "slot_none_option") {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    if (editingSlot == 1) {
+                                        firstPkg = ""
+                                        firstLabel = "Кокпит"
+                                    } else {
+                                        secondPkg = ""
+                                        secondLabel = "Только 1 окно"
+                                    }
+                                },
+                            color = colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(
+                                text = if (editingSlot == 1) "Кокпит JETTA Connect (по умолчанию)" else "Только 1 окно (без второго приложения)",
+                                style = MaterialTheme.typography.labelMedium,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp)
+                            )
+                        }
+                    }
+
+                    lazyItems(
+                        items = filtered,
+                        key = { "${it.packageName}/${it.activityName}" }
+                    ) { app ->
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    if (editingSlot == 1) {
+                                        firstPkg = app.packageName
+                                        firstLabel = app.label
+                                    } else {
+                                        secondPkg = app.packageName
+                                        secondLabel = app.label
+                                    }
+                                },
+                            color = colorScheme.surface,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, colorScheme.outline.copy(alpha = 0.5f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (app.iconBitmap != null) {
+                                    Image(
+                                        bitmap = app.iconBitmap,
+                                        contentDescription = app.label,
+                                        modifier = Modifier
+                                            .size(24.dp)
+                                            .clip(RoundedCornerShape(6.dp))
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = app.label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = app.packageName,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = firstPkg.isNotBlank() || secondPkg.isNotBlank(),
+                onClick = {
+                    val autoName = when {
+                        firstPkg.isBlank() -> "Кокпит + $secondLabel"
+                        secondPkg.isBlank() -> firstLabel
+                        else -> "$firstLabel + $secondLabel"
+                    }
+                    onSave(autoName, firstPkg, firstLabel, secondPkg, secondLabel)
+                },
+                modifier = Modifier.testTag("scenario_save_confirm_btn")
+            ) {
+                Text("Сохранить")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Отмена")
+            }
+        }
+    )
 }
 
 @Composable
@@ -1801,7 +2332,6 @@ private fun SplitScreenWorkspacePane(
     installedApps: List<InstalledAppInfo>,
     isShizukuMode: Boolean,
     virtualDisplayId: Int,
-    mapController: Embedded2GisMapsController,
     onPlayPause: () -> Unit,
     onNextTrack: () -> Unit,
     onPreviousTrack: () -> Unit,
@@ -1811,9 +2341,7 @@ private fun SplitScreenWorkspacePane(
     onCloseToGrid: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
     val colorScheme = MaterialTheme.colorScheme
-    val vw = MaterialTheme.vwColors
 
     val primaryWeight = pair.primaryFraction.coerceIn(0.35f, 0.70f)
     val secondaryWeight = (1f - primaryWeight).coerceAtLeast(0.25f)
@@ -1898,33 +2426,31 @@ private fun SplitScreenWorkspacePane(
                     installedApps = installedApps,
                     isShizukuMode = isShizukuMode,
                     virtualDisplayId = virtualDisplayId,
-                    mapController = mapController,
                     onPlayPause = onPlayPause,
                     onNextTrack = onNextTrack,
                     onPreviousTrack = onPreviousTrack,
                     onRequestNotificationAccess = onRequestNotificationAccess,
-                    onCloseToGrid = onCloseToGrid,
                     modifier = Modifier
                         .weight(primaryWeight)
                         .fillMaxHeight()
                 )
-                SplitSlotContentCard(
-                    packageName = pair.secondaryPackage,
-                    label = pair.secondaryLabel,
-                    mediaState = mediaState,
-                    installedApps = installedApps,
-                    isShizukuMode = isShizukuMode,
-                    virtualDisplayId = virtualDisplayId,
-                    mapController = mapController,
-                    onPlayPause = onPlayPause,
-                    onNextTrack = onNextTrack,
-                    onPreviousTrack = onPreviousTrack,
-                    onRequestNotificationAccess = onRequestNotificationAccess,
-                    onCloseToGrid = onCloseToGrid,
-                    modifier = Modifier
-                        .weight(secondaryWeight)
-                        .fillMaxHeight()
-                )
+                if (pair.secondaryPackage.isNotBlank()) {
+                    SplitSlotContentCard(
+                        packageName = pair.secondaryPackage,
+                        label = pair.secondaryLabel,
+                        mediaState = mediaState,
+                        installedApps = installedApps,
+                        isShizukuMode = isShizukuMode,
+                        virtualDisplayId = virtualDisplayId,
+                        onPlayPause = onPlayPause,
+                        onNextTrack = onNextTrack,
+                        onPreviousTrack = onPreviousTrack,
+                        onRequestNotificationAccess = onRequestNotificationAccess,
+                        modifier = Modifier
+                            .weight(secondaryWeight)
+                            .fillMaxHeight()
+                    )
+                }
             }
         }
     }
@@ -1938,12 +2464,10 @@ private fun SplitSlotContentCard(
     installedApps: List<InstalledAppInfo>,
     isShizukuMode: Boolean,
     virtualDisplayId: Int,
-    mapController: Embedded2GisMapsController,
     onPlayPause: () -> Unit,
     onNextTrack: () -> Unit,
     onPreviousTrack: () -> Unit,
     onRequestNotificationAccess: () -> Unit,
-    onCloseToGrid: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -1951,15 +2475,6 @@ private fun SplitSlotContentCard(
     val vw = MaterialTheme.vwColors
 
     when {
-        packageName == SplitScreenPairPreferences.PKG_2GIS ||
-            packageName == SplitScreenPairPreferences.SLOT_APP_2GIS_EMBEDDED -> {
-            Embedded2GisMapsPane(
-                isVisible = true,
-                controller = mapController,
-                onCloseToGrid = onCloseToGrid,
-                modifier = modifier
-            )
-        }
         packageName == SplitScreenPairPreferences.SLOT_APP_MEDIA -> {
             Surface(
                 modifier = modifier,

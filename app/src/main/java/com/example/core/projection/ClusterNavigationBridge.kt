@@ -28,7 +28,7 @@ data class ClusterNavigationStatus(
 
 /**
  * Passive, experimental bridge for forwarding brief turn-by-turn metadata from active
- * 2ГИС / Яндекс navigation notifications onto an available system cluster Intent receiver
+ * Яндекс navigation notifications onto an available system cluster Intent receiver
  * when explicitly enabled. Fails softly with zero crashes and zero impact on streaming.
  */
 object ClusterNavigationBridge {
@@ -36,7 +36,6 @@ object ClusterNavigationBridge {
     const val ACTION_ANDROID_CAR_CLUSTER_NAV = "android.car.intent.action.CLUSTER_NAVIGATION"
 
     private val SUPPORTED_NAV_PACKAGES = setOf(
-        "ru.dublgis.dgismobile",
         "ru.yandex.yandexmaps",
         "ru.yandex.yandexnavi"
     )
