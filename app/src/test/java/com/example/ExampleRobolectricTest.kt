@@ -3564,7 +3564,258 @@ class ExampleRobolectricTest {
     presentation.dismiss()
     presentation.dismiss()
   }
+
+  @Test
+  fun `floatingCockpitOverlayPolicy enforces visibility across MainActivity, USB, MediaProjection prompt, and VirtualDisplay`() {
+    val policy = com.example.core.projection.FloatingCockpitOverlayPolicy
+
+    // Phone display rules
+    assertTrue(
+      policy.shouldShowPhoneOverlay(
+        floatingCockpitButtonEnabled = true,
+        alwaysVisibleOutsideApp = false,
+        hasOverlayPermission = true,
+        isServiceActive = true,
+        isMainActivityVisible = false,
+        isUsbConnected = true,
+        isProjectionRunning = false,
+        hasExternalLaunchFromCockpit = false,
+        currentForegroundPackage = "ru.yandex.yandexmaps",
+        isMediaProjectionPromptActive = false
+      )
+    )
+    assertTrue(
+      policy.shouldShowPhoneOverlay(
+        floatingCockpitButtonEnabled = true,
+        alwaysVisibleOutsideApp = false,
+        hasOverlayPermission = true,
+        isServiceActive = true,
+        isMainActivityVisible = false,
+        isUsbConnected = false,
+        isProjectionRunning = false,
+        hasExternalLaunchFromCockpit = true,
+        currentForegroundPackage = "ru.yandex.yandexnavi",
+        isMediaProjectionPromptActive = false
+      )
+    )
+    assertTrue(
+      policy.shouldShowPhoneOverlay(
+        floatingCockpitButtonEnabled = true,
+        alwaysVisibleOutsideApp = true,
+        hasOverlayPermission = true,
+        isServiceActive = true,
+        isMainActivityVisible = false,
+        isUsbConnected = false,
+        isProjectionRunning = false,
+        hasExternalLaunchFromCockpit = false,
+        currentForegroundPackage = "com.sec.android.app.launcher",
+        isMediaProjectionPromptActive = false
+      )
+    )
+
+    // Blocked inside MainActivity, SystemUI/MediaProjection prompt, disabled switch, or missing overlay permission
+    assertFalse(
+      policy.shouldShowPhoneOverlay(
+        floatingCockpitButtonEnabled = true,
+        alwaysVisibleOutsideApp = true,
+        hasOverlayPermission = true,
+        isServiceActive = true,
+        isMainActivityVisible = true,
+        isUsbConnected = true,
+        isProjectionRunning = true,
+        hasExternalLaunchFromCockpit = true,
+        currentForegroundPackage = "com.example",
+        isMediaProjectionPromptActive = false
+      )
+    )
+    assertFalse(
+      policy.shouldShowPhoneOverlay(
+        floatingCockpitButtonEnabled = true,
+        alwaysVisibleOutsideApp = true,
+        hasOverlayPermission = true,
+        isServiceActive = true,
+        isMainActivityVisible = false,
+        isUsbConnected = true,
+        isProjectionRunning = false,
+        hasExternalLaunchFromCockpit = true,
+        currentForegroundPackage = "ru.yandex.yandexmaps",
+        isMediaProjectionPromptActive = true
+      )
+    )
+    assertFalse(
+      policy.shouldShowPhoneOverlay(
+        floatingCockpitButtonEnabled = true,
+        alwaysVisibleOutsideApp = true,
+        hasOverlayPermission = true,
+        isServiceActive = true,
+        isMainActivityVisible = false,
+        isUsbConnected = true,
+        isProjectionRunning = false,
+        hasExternalLaunchFromCockpit = true,
+        currentForegroundPackage = "com.android.systemui",
+        isMediaProjectionPromptActive = false
+      )
+    )
+    assertFalse(
+      policy.shouldShowPhoneOverlay(
+        floatingCockpitButtonEnabled = false,
+        alwaysVisibleOutsideApp = true,
+        hasOverlayPermission = true,
+        isServiceActive = true,
+        isMainActivityVisible = false,
+        isUsbConnected = true,
+        isProjectionRunning = true,
+        hasExternalLaunchFromCockpit = true,
+        currentForegroundPackage = "ru.yandex.yandexmaps",
+        isMediaProjectionPromptActive = false
+      )
+    )
+    assertFalse(
+      policy.shouldShowPhoneOverlay(
+        floatingCockpitButtonEnabled = true,
+        alwaysVisibleOutsideApp = true,
+        hasOverlayPermission = false,
+        isServiceActive = true,
+        isMainActivityVisible = false,
+        isUsbConnected = true,
+        isProjectionRunning = true,
+        hasExternalLaunchFromCockpit = true,
+        currentForegroundPackage = "ru.yandex.yandexmaps",
+        isMediaProjectionPromptActive = false
+      )
+    )
+    assertFalse(
+      policy.shouldShowPhoneOverlay(
+        floatingCockpitButtonEnabled = true,
+        alwaysVisibleOutsideApp = false,
+        hasOverlayPermission = true,
+        isServiceActive = true,
+        isMainActivityVisible = false,
+        isUsbConnected = false,
+        isProjectionRunning = false,
+        hasExternalLaunchFromCockpit = false,
+        currentForegroundPackage = "ru.yandex.yandexmaps",
+        isMediaProjectionPromptActive = false
+      )
+    )
+
+    // VirtualDisplay rules
+    assertTrue(
+      policy.shouldShowVirtualDisplayOverlay(
+        floatingCockpitButtonEnabled = true,
+        appMode = AppMode.SHIZUKU_COCKPIT,
+        isShizukuLauncherGridVisible = false,
+        pinAppsWindowInCarLife = false,
+        hasOverlayPermission = true
+      )
+    )
+    assertFalse(
+      policy.shouldShowVirtualDisplayOverlay(
+        floatingCockpitButtonEnabled = true,
+        appMode = AppMode.SHIZUKU_COCKPIT,
+        isShizukuLauncherGridVisible = true,
+        pinAppsWindowInCarLife = false,
+        hasOverlayPermission = true
+      )
+    )
+    assertFalse(
+      policy.shouldShowVirtualDisplayOverlay(
+        floatingCockpitButtonEnabled = true,
+        appMode = AppMode.SHIZUKU_COCKPIT,
+        isShizukuLauncherGridVisible = false,
+        pinAppsWindowInCarLife = true,
+        hasOverlayPermission = true
+      )
+    )
+    assertFalse(
+      policy.shouldShowVirtualDisplayOverlay(
+        floatingCockpitButtonEnabled = true,
+        appMode = AppMode.COCKPIT,
+        isShizukuLauncherGridVisible = false,
+        pinAppsWindowInCarLife = false,
+        hasOverlayPermission = true
+      )
+    )
+
+    // Coordinates clamping and round-trip normalization
+    val (xPx, yPx) = policy.resolveOverlayCoordinatesPx(
+      xFraction = 0.5f,
+      yFraction = 0.25f,
+      containerWidthPx = 1000,
+      containerHeightPx = 800,
+      overlayWidthPx = 120,
+      overlayHeightPx = 50,
+      marginPx = 10
+    )
+    assertTrue(xPx in 10..870)
+    assertTrue(yPx in 10..740)
+    val (fx, fy) = policy.normalizeOverlayCoordinates(
+      xPx = xPx,
+      yPx = yPx,
+      containerWidthPx = 1000,
+      containerHeightPx = 800,
+      overlayWidthPx = 120,
+      overlayHeightPx = 50,
+      marginPx = 10
+    )
+    assertEquals(0.5f, fx, 0.02f)
+    assertEquals(0.25f, fy, 0.02f)
+
+    val (nanX, nanY) = policy.resolveOverlayCoordinatesPx(
+      xFraction = Float.NaN,
+      yFraction = 5.0f,
+      containerWidthPx = 1000,
+      containerHeightPx = 800,
+      overlayWidthPx = 120,
+      overlayHeightPx = 50,
+      marginPx = 8
+    )
+    assertEquals(8, nanX)
+    assertEquals(742, nanY)
+  }
+
+  @Test
+  fun `carLifeUiLayoutPreferences persists floating cockpit toggles and resets position cleanly`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    com.example.core.projection.CarLifeUiLayoutPreferences.clear(context)
+    com.example.core.projection.FloatingCockpitOverlayState.resetForTest()
+    try {
+      val defaults = com.example.core.projection.CarLifeUiLayoutPreferences.init(context)
+      assertTrue(defaults.floatingCockpitButtonEnabled)
+      assertFalse(defaults.floatingCockpitAlwaysVisibleOutsideApp)
+      assertEquals(0.03f, defaults.floatingCockpitPosXFraction, 0.001f)
+      assertEquals(0.18f, defaults.floatingCockpitPosYFraction, 0.001f)
+
+      com.example.core.projection.CarLifeUiLayoutPreferences.setFloatingCockpitButtonEnabled(context, false)
+      com.example.core.projection.CarLifeUiLayoutPreferences.setFloatingCockpitAlwaysVisibleOutsideApp(context, true)
+      com.example.core.projection.CarLifeUiLayoutPreferences.setFloatingCockpitPosition(context, 0.81f, 0.64f)
+
+      val reloaded = com.example.core.projection.CarLifeUiLayoutPreferences.init(context)
+      assertFalse(reloaded.floatingCockpitButtonEnabled)
+      assertTrue(reloaded.floatingCockpitAlwaysVisibleOutsideApp)
+      assertEquals(0.81f, reloaded.floatingCockpitPosXFraction, 0.001f)
+      assertEquals(0.64f, reloaded.floatingCockpitPosYFraction, 0.001f)
+
+      com.example.core.projection.CarLifeUiLayoutPreferences.resetFloatingCockpitPosition(context)
+      val afterReset = com.example.core.projection.CarLifeUiLayoutPreferences.init(context)
+      assertEquals(0.03f, afterReset.floatingCockpitPosXFraction, 0.001f)
+      assertEquals(0.18f, afterReset.floatingCockpitPosYFraction, 0.001f)
+
+      val overlay = com.example.core.projection.FloatingCockpitOverlay(
+        appContext = context,
+        isVirtualDisplay = false,
+        onClick = {}
+      )
+      assertFalse(overlay.isShowing)
+      overlay.dismiss()
+      overlay.dismiss()
+    } finally {
+      com.example.core.projection.CarLifeUiLayoutPreferences.clear(context)
+      com.example.core.projection.FloatingCockpitOverlayState.resetForTest()
+    }
+  }
 }
+
 
 
 

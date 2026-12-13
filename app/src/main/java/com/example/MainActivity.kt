@@ -148,6 +148,7 @@ import com.example.core.projection.AppMode
 import com.example.core.projection.CarLifeUiLayoutPreferences
 import com.example.core.projection.CarLifeViewportCalculator
 import com.example.core.projection.ClusterNavigationBridge
+import com.example.core.projection.FloatingCockpitOverlayState
 import com.example.core.projection.MediaProjectionTokenStore
 import com.example.core.projection.ScreenKeepAliveManager
 import com.example.core.projection.CockpitProjectionManager
@@ -167,6 +168,7 @@ import com.example.feature.cockpit.MediaPlayerController
 import com.example.feature.cockpit.MediaState
 import com.example.protocol.carlife.CarLifeChannel
 import com.example.ui.guide.SetupGuideScreen
+import com.example.ui.settings.FloatingCockpitSettingsCard
 import com.example.ui.settings.MirroringQuickTuningCard
 import com.example.ui.settings.ScreenAndGeometrySettingsCard
 import com.example.ui.settings.ScreenKeepAliveSettingsCard
@@ -250,6 +252,7 @@ class MainActivity : ComponentActivity() {
         mediaProjectionLauncher = registerForActivityResult(
             ActivityResultContracts.StartActivityForResult()
         ) { result ->
+            FloatingCockpitOverlayState.setMediaProjectionPromptActive(false)
             CarLifeAccessibilityService.disarmAutoConfirmMediaProjection()
             val data = result.data
             if (result.resultCode == Activity.RESULT_OK && data != null) {
@@ -281,6 +284,7 @@ class MainActivity : ComponentActivity() {
             MediaPlayerController.initialize(this)
         }
         handleUsbAccessoryIntent(intent)
+        handleReturnToCockpitIntent(intent)
 
         setContent {
             val activeThemeMode by ThemePreferences.themeMode.collectAsState()
@@ -375,8 +379,20 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        FloatingCockpitOverlayState.setMainActivityVisible(true)
+    }
+
+    override fun onStop() {
+        FloatingCockpitOverlayState.setMainActivityVisible(false)
+        super.onStop()
+    }
+
     override fun onResume() {
         super.onResume()
+        FloatingCockpitOverlayState.notifyOverlayPermissionChanged()
+        FloatingCockpitOverlayState.setMediaProjectionPromptActive(false)
         reapplyImmersiveBarsIfActive()
         val runtimeNow = BridgeTelemetryBus.runtimeState.value
         val transportNow = runtimeNow.transportState
@@ -452,6 +468,7 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleUsbAccessoryIntent(intent)
+        handleReturnToCockpitIntent(intent)
     }
 
     private fun registerUsbDetachReceiver() {
@@ -545,8 +562,10 @@ class MainActivity : ComponentActivity() {
             } else {
                 CarLifeAccessibilityService.disarmAutoConfirmMediaProjection()
             }
+            FloatingCockpitOverlayState.setMediaProjectionPromptActive(true)
             mediaProjectionLauncher.launch(captureIntent)
         }.onFailure { e ->
+            FloatingCockpitOverlayState.setMediaProjectionPromptActive(false)
             CarLifeAccessibilityService.disarmAutoConfirmMediaProjection()
             val errMsg = "Не удалось открыть запрос MediaProjection («Весь экран»): ${e.message}"
             MediaProjectionTokenStore.recordError(errMsg)
@@ -631,6 +650,17 @@ class MainActivity : ComponentActivity() {
                 scheduleAutoStartBroadcast(keepAliveCfg.autoStartBroadcastDelayMs)
             }
         }
+    }
+
+    private fun handleReturnToCockpitIntent(intent: Intent?) {
+        if (intent?.action == ACTION_RETURN_TO_COCKPIT) {
+            CockpitUiStateController.navigateHomeInCockpit()
+            FloatingCockpitOverlayState.requestReturnToCockpit()
+        }
+    }
+
+    companion object {
+        const val ACTION_RETURN_TO_COCKPIT = "com.example.action.RETURN_TO_COCKPIT"
     }
 }
 
@@ -878,6 +908,17 @@ fun CarLifeBridgeApp(
     var selectedTab by rememberSaveable { mutableIntStateOf(if (isMirrorOnly) 1 else 0) }
     val effectiveSelectedTab = if (isMirrorOnly && selectedTab == 0) 1 else selectedTab
     var showSetupGuide by rememberSaveable { mutableStateOf(false) }
+
+    val returnToCockpitNonce by FloatingCockpitOverlayState.returnToCockpitNonce.collectAsStateWithLifecycle()
+    var lastHandledReturnNonce by rememberSaveable { mutableLongStateOf(0L) }
+    LaunchedEffect(returnToCockpitNonce) {
+        if (returnToCockpitNonce > lastHandledReturnNonce) {
+            lastHandledReturnNonce = returnToCockpitNonce
+            showSetupGuide = false
+            selectedTab = if (isMirrorOnly) 1 else 0
+            CockpitUiStateController.navigateHomeInCockpit()
+        }
+    }
 
     var configuredWidth by rememberSaveable { mutableIntStateOf(runtimeState.configuredWidth) }
     var configuredHeight by rememberSaveable { mutableIntStateOf(runtimeState.configuredHeight) }
@@ -3943,6 +3984,14 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
                 subtitle = "Разделённые Домой/Назад, кнопки на руле 0x00060008 и тач",
                 badge = if (steeringWheelConfig.swapTrackButtons) "РУЛЬ: ИНВ." else "РУЛЬ: ОК",
                 testTag = "settings_group_navigation_buttons"
+            )
+        }
+
+        item {
+            FloatingCockpitSettingsCard(
+                hasOverlayPermission = permissions.overlayGranted,
+                onOpenOverlaySettings = onOpenOverlaySettings,
+                onNotifyServiceConfigChanged = notifyServiceConfigChanged
             )
         }
 

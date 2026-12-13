@@ -1270,3 +1270,139 @@ fun MirroringQuickTuningCard(
         }
     }
 }
+
+/**
+ * VW MIB3 card controlling the floating "Кокпит" overlay return button:
+ * enable/disable, always visible outside the app (even without USB), position reset,
+ * and quick shortcut to grant SYSTEM_ALERT_WINDOW if missing.
+ */
+@Composable
+fun FloatingCockpitSettingsCard(
+    hasOverlayPermission: Boolean,
+    onOpenOverlaySettings: () -> Unit,
+    onNotifyServiceConfigChanged: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val colorScheme = MaterialTheme.colorScheme
+    val vw = MaterialTheme.vwColors
+    val layoutConfig by CarLifeUiLayoutPreferences.config.collectAsStateWithLifecycle()
+
+    val badgeLabel = when {
+        !layoutConfig.floatingCockpitButtonEnabled -> "ВЫКЛ"
+        !hasOverlayPermission -> "НУЖЕН OVERLAY"
+        else -> "АКТИВНА"
+    }
+
+    Card(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("floating_cockpit_settings_card"),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        border = BorderStroke(1.dp, colorScheme.outline)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Кнопка «Кокпит» поверх приложений",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colorScheme.onSurface
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "Перетаскиваемая кнопка для быстрого возврата в Кокпит из навигаторов и split-screen",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                CompactPillBadge(
+                    label = badgeLabel,
+                    active = layoutConfig.floatingCockpitButtonEnabled && hasOverlayPermission
+                )
+            }
+
+            SettingsSwitchRow(
+                title = "Кнопка «Кокпит» поверх приложений",
+                subtitle = if (layoutConfig.floatingCockpitButtonEnabled) {
+                    "Вкл — отображается поверх сторонних приложений и на VirtualDisplay для возврата в меню кокпита"
+                } else {
+                    "Выкл — плавающая кнопка возврата отключена"
+                },
+                checked = layoutConfig.floatingCockpitButtonEnabled,
+                testTag = "floating_cockpit_button_switch",
+                onCheckedChange = { enabled ->
+                    CarLifeUiLayoutPreferences.setFloatingCockpitButtonEnabled(context, enabled)
+                    onNotifyServiceConfigChanged()
+                }
+            )
+
+            SettingsSwitchRow(
+                title = "Показывать всегда (даже без USB)",
+                subtitle = if (layoutConfig.floatingCockpitAlwaysVisibleOutsideApp) {
+                    "Вкл — появляется всегда при сворачивании приложения (удобно для теста без кабеля)"
+                } else {
+                    "Выкл — только при активном USB, трансляции или запуске приложения из Кокпита"
+                },
+                checked = layoutConfig.floatingCockpitAlwaysVisibleOutsideApp,
+                enabled = layoutConfig.floatingCockpitButtonEnabled,
+                testTag = "floating_cockpit_always_visible_switch",
+                onCheckedChange = { enabled ->
+                    CarLifeUiLayoutPreferences.setFloatingCockpitAlwaysVisibleOutsideApp(context, enabled)
+                    onNotifyServiceConfigChanged()
+                }
+            )
+
+            OutlinedButton(
+                onClick = {
+                    CarLifeUiLayoutPreferences.resetFloatingCockpitPosition(context)
+                    onNotifyServiceConfigChanged()
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("floating_cockpit_reset_pos_btn"),
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, colorScheme.outline)
+            ) {
+                Text(
+                    text = "Сбросить позицию кнопки",
+                    fontWeight = FontWeight.SemiBold,
+                    color = colorScheme.onSurface
+                )
+            }
+
+            if (!hasOverlayPermission && layoutConfig.floatingCockpitButtonEnabled) {
+                FilledTonalButton(
+                    onClick = onOpenOverlaySettings,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("floating_cockpit_grant_overlay_btn"),
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = vw.warningContainer,
+                        contentColor = vw.onWarningContainer
+                    )
+                ) {
+                    Text(
+                        text = "Разрешить «Поверх других окон»",
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+    }
+}

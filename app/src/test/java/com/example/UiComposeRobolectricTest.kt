@@ -245,4 +245,116 @@ class UiComposeRobolectricTest {
             controller.pause().destroy()
         }
     }
+
+    @Test
+    fun `floatingCockpitSettingsCard toggles preferences, grants overlay prompt, and resets position`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        CarLifeUiLayoutPreferences.clear(context)
+        CarLifeUiLayoutPreferences.setFloatingCockpitPosition(context, 0.77f, 0.55f)
+
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        composeRule.mainClock.autoAdvance = false
+        try {
+            var overlaySettingsClicks = 0
+            var serviceNotifiedCount = 0
+
+            controller.get().setContent {
+                MyApplicationTheme(themeMode = ThemeMode.DARK) {
+                    Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                        com.example.ui.settings.FloatingCockpitSettingsCard(
+                            hasOverlayPermission = false,
+                            onOpenOverlaySettings = { overlaySettingsClicks++ },
+                            onNotifyServiceConfigChanged = { serviceNotifiedCount++ }
+                        )
+                    }
+                }
+            }
+            composeRule.mainClock.advanceTimeBy(150L)
+
+            composeRule.onNodeWithTag("floating_cockpit_settings_card").assertIsDisplayed()
+            composeRule.onNodeWithTag("floating_cockpit_grant_overlay_btn").performScrollTo().assertIsDisplayed().performClick()
+            assertEquals(1, overlaySettingsClicks)
+
+            composeRule.onNodeWithTag("floating_cockpit_always_visible_switch").performScrollTo().performClick()
+            composeRule.mainClock.advanceTimeBy(100L)
+            assertTrue(CarLifeUiLayoutPreferences.config.value.floatingCockpitAlwaysVisibleOutsideApp)
+
+            composeRule.onNodeWithTag("floating_cockpit_reset_pos_btn").performScrollTo().performClick()
+            composeRule.mainClock.advanceTimeBy(100L)
+            assertEquals(0.03f, CarLifeUiLayoutPreferences.config.value.floatingCockpitPosXFraction, 0.001f)
+            assertEquals(0.18f, CarLifeUiLayoutPreferences.config.value.floatingCockpitPosYFraction, 0.001f)
+
+            composeRule.onNodeWithTag("floating_cockpit_button_switch").performScrollTo().performClick()
+            composeRule.mainClock.advanceTimeBy(100L)
+            assertFalse(CarLifeUiLayoutPreferences.config.value.floatingCockpitButtonEnabled)
+            assertTrue(serviceNotifiedCount >= 3)
+        } finally {
+            CarLifeUiLayoutPreferences.clear(context)
+            controller.pause().destroy()
+        }
+    }
+
+    @Test
+    fun `floatingCockpitPill displays label and triggers click callback`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        composeRule.mainClock.autoAdvance = false
+        try {
+            var clicks = 0
+            controller.get().setContent {
+                MyApplicationTheme(themeMode = ThemeMode.DARK) {
+                    com.example.core.projection.FloatingCockpitPill(
+                        isUsbConnected = true,
+                        onClick = { clicks++ }
+                    )
+                }
+            }
+            composeRule.mainClock.advanceTimeBy(150L)
+
+            composeRule.onNodeWithTag("floating_cockpit_return_button").assertIsDisplayed().performClick()
+            composeRule.onNodeWithText("Кокпит").assertIsDisplayed()
+            assertEquals(1, clicks)
+        } finally {
+            CarLifeUiLayoutPreferences.clear(context)
+            controller.pause().destroy()
+        }
+    }
+
+    @Test
+    fun `MainActivity ACTION_RETURN_TO_COCKPIT returns from Settings tab back to Cockpit grid`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        SplitScreenPairPreferences.clear(context)
+        CarLifeUiLayoutPreferences.clear(context)
+        com.example.core.projection.FloatingCockpitOverlayState.resetForTest()
+        CockpitUiStateController.showGrid()
+
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        composeRule.mainClock.autoAdvance = false
+        try {
+            composeRule.mainClock.advanceTimeBy(200L)
+
+            // Switch to Settings tab and verify Settings list is displayed
+            composeRule.onNodeWithTag("nav_settings").performClick()
+            composeRule.mainClock.advanceTimeBy(200L)
+            composeRule.onNodeWithTag("settings_list").assertIsDisplayed()
+
+            // Deliver ACTION_RETURN_TO_COCKPIT via onNewIntent (as triggered by tapping FloatingCockpitOverlay)
+            controller.newIntent(
+                android.content.Intent(context, MainActivity::class.java).apply {
+                    action = MainActivity.ACTION_RETURN_TO_COCKPIT
+                }
+            )
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            composeRule.mainClock.advanceTimeBy(250L)
+
+            composeRule.onNodeWithTag("settings_list").assertDoesNotExist()
+            composeRule.onNodeWithTag("cockpit_scenarios_bar").assertIsDisplayed()
+        } finally {
+            CockpitUiStateController.showGrid()
+            SplitScreenPairPreferences.clear(context)
+            CarLifeUiLayoutPreferences.clear(context)
+            com.example.core.projection.FloatingCockpitOverlayState.resetForTest()
+            controller.pause().destroy()
+        }
+    }
 }

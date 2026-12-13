@@ -684,6 +684,7 @@ object CarLifeLauncherRepository {
                     true
                 }.getOrDefault(false)
                 if (started) {
+                    com.example.core.projection.FloatingCockpitOverlayState.markExternalLaunchFromCockpit()
                     SplitScreenPairPreferences.recordRecentApp(pkg, "Яндекс Карты")
                     _lastLaunchStatus.value = "Навигация ($pkg) открыта на экране телефона"
                     return true
@@ -923,6 +924,7 @@ object CarLifeLauncherRepository {
             }
             return runCatching {
                 startOnDefaultDisplayWithoutOptions(context, singleIntent)
+                com.example.core.projection.FloatingCockpitOverlayState.markExternalLaunchFromCockpit()
                 SplitScreenPairPreferences.recordRecentApp(firstPkg, resolvedFirstName)
                 _lastLaunchStatus.value = "Заменено вместо Кокпита: $resolvedFirstName"
                 true
@@ -1059,6 +1061,7 @@ object CarLifeLauncherRepository {
                     Log.w(TAG, "Samsung split primary launch failed for ${primaryApp.packageName}: ${err.message}")
                 }.getOrDefault(false)
                 if (primaryStarted) {
+                    com.example.core.projection.FloatingCockpitOverlayState.markExternalLaunchFromCockpit()
                     _lastLaunchStatus.value = "Samsung Split-Screen: ${primaryApp.label} + $resolvedSecondName"
                     pendingSplitLaunchJob = splitScope.launch {
                         try {
@@ -1096,6 +1099,7 @@ object CarLifeLauncherRepository {
             false
         }
         if (toggled) {
+            com.example.core.projection.FloatingCockpitOverlayState.markExternalLaunchFromCockpit()
             pendingSplitLaunchJob?.cancel()
             pendingSplitLaunchJob = splitScope.launch {
                 try {
@@ -1113,6 +1117,7 @@ object CarLifeLauncherRepository {
 
         return runCatching {
             startOnDefaultDisplayWithoutOptions(context, adjacentIntent)
+            com.example.core.projection.FloatingCockpitOverlayState.markExternalLaunchFromCockpit()
             _lastLaunchStatus.value = "Samsung Split-Screen: ${primaryApp.label} (FLAG_ACTIVITY_LAUNCH_ADJACENT)"
             true
         }.onFailure { err ->
@@ -1169,6 +1174,7 @@ object CarLifeLauncherRepository {
                     }
                 }
                 val secondName = resolveAppDisplayName(context, cleanSecond, secondLabel)
+                com.example.core.projection.FloatingCockpitOverlayState.markExternalLaunchFromCockpit()
                 _lastLaunchStatus.value = "Samsung Split-Screen: открыто окно $secondName"
                 return true
             }
@@ -1268,6 +1274,7 @@ object CarLifeLauncherRepository {
                 return try {
                     onFallbackToPhoneScreen?.invoke()
                     startOnDefaultDisplayWithoutOptions(context, launchIntent)
+                    com.example.core.projection.FloatingCockpitOverlayState.markExternalLaunchFromCockpit()
                     val fallbackMsg = "VD #$targetDisplayId отклонён (Permission Denial): ${app.label} запущено на экране телефона"
                     _lastLaunchStatus.value = fallbackMsg
                     showLaunchToast(context, fallbackMsg)
@@ -1289,6 +1296,7 @@ object CarLifeLauncherRepository {
                 return try {
                     onFallbackToPhoneScreen?.invoke()
                     startOnDefaultDisplayWithoutOptions(context, launchIntent)
+                    com.example.core.projection.FloatingCockpitOverlayState.markExternalLaunchFromCockpit()
                     val fallbackMsg = "VD #$targetDisplayId недоступен ($vdReason): ${app.label} запущено на экране телефона"
                     _lastLaunchStatus.value = fallbackMsg
                     showLaunchToast(context, fallbackMsg)
@@ -1305,6 +1313,7 @@ object CarLifeLauncherRepository {
 
         return try {
             startOnDefaultDisplayWithoutOptions(context, launchIntent)
+            com.example.core.projection.FloatingCockpitOverlayState.markExternalLaunchFromCockpit()
             val modeSuffix = if (currentMode == AppLaunchMode.SCREEN_MIRRORING) {
                 "Зеркалирование экрана (MediaProjection)"
             } else {

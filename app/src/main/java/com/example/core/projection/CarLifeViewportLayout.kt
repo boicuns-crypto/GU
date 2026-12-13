@@ -94,6 +94,10 @@ data class CarLifeUiLayoutConfig(
     val samsungSplitSecondLabel: String = "",
     val autoLaunchReplacementOnConnect: Boolean = false,
     val clusterNavigationOutputEnabled: Boolean = false,
+    val floatingCockpitButtonEnabled: Boolean = true,
+    val floatingCockpitAlwaysVisibleOutsideApp: Boolean = false,
+    val floatingCockpitPosXFraction: Float = CarLifeUiLayoutPreferences.DEFAULT_FLOATING_COCKPIT_POS_X_FRACTION,
+    val floatingCockpitPosYFraction: Float = CarLifeUiLayoutPreferences.DEFAULT_FLOATING_COCKPIT_POS_Y_FRACTION,
     val baseWidthPx: Int = 1280,
     val baseHeightPx: Int = 720,
     val controlBarHeightDp: Int = CarLifeViewportCalculator.DEFAULT_CONTROL_BAR_HEIGHT_DP
@@ -111,6 +115,7 @@ data class CarLifeUiLayoutConfig(
  * - «Принудительный формат 16:9» (`force16by9Format`, default `false`)
  * - «Пресет DPI при зеркалировании» (`mirrorDpiPreset`, default [MirrorDpiPreset.AUTO])
  * - «Замена Кокпита и разделение экрана Samsung» (`samsungSplitFirstPackage`, `samsungSplitSecondPackage`, `autoLaunchReplacementOnConnect`)
+ * - «Кнопка Кокпит поверх всех приложений» (`floatingCockpitButtonEnabled`, position fractions)
  */
 object CarLifeUiLayoutPreferences {
     const val PREFS_NAME = "carlife_ui_layout_prefs"
@@ -125,6 +130,13 @@ object CarLifeUiLayoutPreferences {
     const val KEY_SAMSUNG_SPLIT_SECOND_LABEL = "samsung_split_second_label"
     const val KEY_AUTO_LAUNCH_REPLACEMENT_ON_CONNECT = "auto_launch_replacement_on_connect"
     const val KEY_CLUSTER_NAV_OUTPUT_ENABLED = "cluster_nav_output_enabled"
+    const val KEY_FLOATING_COCKPIT_BUTTON_ENABLED = "floating_cockpit_button_enabled"
+    const val KEY_FLOATING_COCKPIT_ALWAYS_VISIBLE = "floating_cockpit_always_visible"
+    const val KEY_FLOATING_COCKPIT_POS_X = "floating_cockpit_pos_x"
+    const val KEY_FLOATING_COCKPIT_POS_Y = "floating_cockpit_pos_y"
+
+    const val DEFAULT_FLOATING_COCKPIT_POS_X_FRACTION = 0.03f
+    const val DEFAULT_FLOATING_COCKPIT_POS_Y_FRACTION = 0.18f
 
     private const val LEGACY_PKG_2GIS = "ru.dublgis.dgismobile"
 
@@ -162,6 +174,12 @@ object CarLifeUiLayoutPreferences {
         }
         val autoLaunchReplacement = prefs.getBoolean(KEY_AUTO_LAUNCH_REPLACEMENT_ON_CONNECT, false)
         val clusterNavEnabled = prefs.getBoolean(KEY_CLUSTER_NAV_OUTPUT_ENABLED, false)
+        val floatingEnabled = prefs.getBoolean(KEY_FLOATING_COCKPIT_BUTTON_ENABLED, true)
+        val floatingAlwaysVisible = prefs.getBoolean(KEY_FLOATING_COCKPIT_ALWAYS_VISIBLE, false)
+        val floatingPosX = prefs.getFloat(KEY_FLOATING_COCKPIT_POS_X, DEFAULT_FLOATING_COCKPIT_POS_X_FRACTION)
+            .takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: DEFAULT_FLOATING_COCKPIT_POS_X_FRACTION
+        val floatingPosY = prefs.getFloat(KEY_FLOATING_COCKPIT_POS_Y, DEFAULT_FLOATING_COCKPIT_POS_Y_FRACTION)
+            .takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: DEFAULT_FLOATING_COCKPIT_POS_Y_FRACTION
         val loaded = CarLifeUiLayoutConfig(
             pinAppsWindowInCarLife = prefs.getBoolean(KEY_PIN_APPS_WINDOW_IN_CARLIFE, true),
             force16by9Format = prefs.getBoolean(KEY_FORCE_16_BY_9_FORMAT, false),
@@ -172,7 +190,11 @@ object CarLifeUiLayoutPreferences {
             samsungSplitSecondPackage = samsungSplitSecondPkg,
             samsungSplitSecondLabel = samsungSplitSecondLabel,
             autoLaunchReplacementOnConnect = autoLaunchReplacement,
-            clusterNavigationOutputEnabled = clusterNavEnabled
+            clusterNavigationOutputEnabled = clusterNavEnabled,
+            floatingCockpitButtonEnabled = floatingEnabled,
+            floatingCockpitAlwaysVisibleOutsideApp = floatingAlwaysVisible,
+            floatingCockpitPosXFraction = floatingPosX,
+            floatingCockpitPosYFraction = floatingPosY
         )
         _config.value = loaded
         return loaded
@@ -296,6 +318,59 @@ object CarLifeUiLayoutPreferences {
         _config.value = updated
         return updated
     }
+
+    fun setFloatingCockpitButtonEnabled(context: Context?, enabled: Boolean): CarLifeUiLayoutConfig {
+        val updated = _config.value.copy(floatingCockpitButtonEnabled = enabled)
+        if (context != null) {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.edit()
+                .putBoolean(KEY_FLOATING_COCKPIT_BUTTON_ENABLED, enabled)
+                .commit()
+        }
+        _config.value = updated
+        return updated
+    }
+
+    fun setFloatingCockpitAlwaysVisibleOutsideApp(context: Context?, alwaysVisible: Boolean): CarLifeUiLayoutConfig {
+        val updated = _config.value.copy(floatingCockpitAlwaysVisibleOutsideApp = alwaysVisible)
+        if (context != null) {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.edit()
+                .putBoolean(KEY_FLOATING_COCKPIT_ALWAYS_VISIBLE, alwaysVisible)
+                .commit()
+        }
+        _config.value = updated
+        return updated
+    }
+
+    fun setFloatingCockpitPosition(
+        context: Context?,
+        xFraction: Float,
+        yFraction: Float
+    ): CarLifeUiLayoutConfig {
+        val clampedX = if (xFraction.isFinite()) xFraction.coerceIn(0f, 1f) else DEFAULT_FLOATING_COCKPIT_POS_X_FRACTION
+        val clampedY = if (yFraction.isFinite()) yFraction.coerceIn(0f, 1f) else DEFAULT_FLOATING_COCKPIT_POS_Y_FRACTION
+        val updated = _config.value.copy(
+            floatingCockpitPosXFraction = clampedX,
+            floatingCockpitPosYFraction = clampedY
+        )
+        if (context != null) {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.edit()
+                .putFloat(KEY_FLOATING_COCKPIT_POS_X, clampedX)
+                .putFloat(KEY_FLOATING_COCKPIT_POS_Y, clampedY)
+                .commit()
+        }
+        _config.value = updated
+        return updated
+    }
+
+    fun resetFloatingCockpitPosition(context: Context?): CarLifeUiLayoutConfig =
+        setFloatingCockpitPosition(
+            context = context,
+            xFraction = DEFAULT_FLOATING_COCKPIT_POS_X_FRACTION,
+            yFraction = DEFAULT_FLOATING_COCKPIT_POS_Y_FRACTION
+        )
 
     fun setExperimentalMirror384Dpi(context: Context?, enabled: Boolean): CarLifeUiLayoutConfig =
         setMirrorDpiPreset(context, if (enabled) MirrorDpiPreset.DPI_384 else MirrorDpiPreset.AUTO)

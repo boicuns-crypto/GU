@@ -23,6 +23,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
+import android.provider.Settings
 import android.util.DisplayMetrics
 import android.util.Log
 import android.content.res.Configuration
@@ -417,6 +418,7 @@ class CockpitProjectionManager(
     private var virtualDisplayFlags: Int = 0
     private var cockpitPresentation: CockpitPresentation? = null
     private var shizukuLeftPanelOverlay: ShizukuLeftPanelOverlay? = null
+    private var floatingCockpitVdOverlay: FloatingCockpitOverlay? = null
     @Volatile
     internal var isShizukuLauncherGridVisible: Boolean = true
     private var shizukuTouchDownTarget: ShizukuTouchTarget = ShizukuTouchTarget.NONE
@@ -704,6 +706,37 @@ class CockpitProjectionManager(
             shizukuLeftPanelOverlay?.dismiss()
         }
 
+        val canOverlay = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(appContext)
+        val cfgNow = CarLifeUiLayoutPreferences.config.value
+        val shouldShowVdFloating = FloatingCockpitOverlayPolicy.shouldShowVirtualDisplayOverlay(
+            floatingCockpitButtonEnabled = cfgNow.floatingCockpitButtonEnabled,
+            appMode = appMode,
+            isShizukuLauncherGridVisible = isShizukuLauncherGridVisible,
+            pinAppsWindowInCarLife = pinAppsWindow,
+            hasOverlayPermission = canOverlay
+        )
+        if (shouldShowVdFloating) {
+            val vdOverlay = floatingCockpitVdOverlay ?: FloatingCockpitOverlay(
+                appContext = appContext,
+                isVirtualDisplay = true,
+                onClick = {
+                    mainHandler.post { showShizukuLauncherGrid() }
+                }
+            ).also { floatingCockpitVdOverlay = it }
+            vdOverlay.show(
+                display = display,
+                xFraction = cfgNow.floatingCockpitPosXFraction,
+                yFraction = cfgNow.floatingCockpitPosYFraction,
+                isUsbConnected = isVideoChannelReadyForStreaming
+            )
+            vdOverlay.updatePositionFromConfig(
+                xFraction = cfgNow.floatingCockpitPosXFraction,
+                yFraction = cfgNow.floatingCockpitPosYFraction
+            )
+        } else {
+            floatingCockpitVdOverlay?.dismiss()
+        }
+
         val activePkg = CarLifeLauncherRepository.lastLaunchedShizukuPackage
         if (!activePkg.isNullOrBlank()) {
             val vdId = display.displayId
@@ -721,6 +754,7 @@ class CockpitProjectionManager(
 
     private fun showShizukuLauncherGrid() {
         shizukuLeftPanelOverlay?.dismiss()
+        floatingCockpitVdOverlay?.dismiss()
         isShizukuLauncherGridVisible = true
         CockpitUiStateController.showGrid()
         runCatching { cockpitPresentation?.show() }
@@ -735,6 +769,7 @@ class CockpitProjectionManager(
         if (!launchedNative) {
             mainHandler.post {
                 shizukuLeftPanelOverlay?.dismiss()
+                floatingCockpitVdOverlay?.dismiss()
                 isShizukuLauncherGridVisible = true
                 CockpitUiStateController.showMap()
                 runCatching { cockpitPresentation?.show() }
@@ -1475,6 +1510,7 @@ class CockpitProjectionManager(
                             )
                             withContext(Dispatchers.Main.immediate) {
                                 shizukuLeftPanelOverlay?.dismiss()
+                                floatingCockpitVdOverlay?.dismiss()
                                 isShizukuLauncherGridVisible = true
                                 cockpitPresentation = presentation
                                 presentation.window?.decorView?.postInvalidate()
@@ -3086,12 +3122,15 @@ class CockpitProjectionManager(
     private fun dismissPresentationSafely() {
         val existingOverlay = shizukuLeftPanelOverlay
         shizukuLeftPanelOverlay = null
+        val existingFloatingOverlay = floatingCockpitVdOverlay
+        floatingCockpitVdOverlay = null
         isShizukuLauncherGridVisible = true
         val existing = cockpitPresentation
         cockpitPresentation = null
-        if (existingOverlay == null && existing == null) return
+        if (existingOverlay == null && existingFloatingOverlay == null && existing == null) return
         val dismissAction: () -> Unit = {
             runCatching { existingOverlay?.dismiss() }
+            runCatching { existingFloatingOverlay?.dismiss() }
             runCatching { existing?.dismiss() }
             Unit
         }
@@ -3105,12 +3144,15 @@ class CockpitProjectionManager(
     private suspend fun dismissPresentationSafelySuspend() {
         val existingOverlay = shizukuLeftPanelOverlay
         shizukuLeftPanelOverlay = null
+        val existingFloatingOverlay = floatingCockpitVdOverlay
+        floatingCockpitVdOverlay = null
         isShizukuLauncherGridVisible = true
         val existing = cockpitPresentation
         cockpitPresentation = null
-        if (existingOverlay == null && existing == null) return
+        if (existingOverlay == null && existingFloatingOverlay == null && existing == null) return
         withContext(NonCancellable + Dispatchers.Main.immediate) {
             runCatching { existingOverlay?.dismiss() }
+            runCatching { existingFloatingOverlay?.dismiss() }
             runCatching { existing?.dismiss() }
         }
     }

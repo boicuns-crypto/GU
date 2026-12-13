@@ -83,16 +83,20 @@ class CarLifeAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
         val pkgName = event.packageName?.toString().orEmpty()
-        if ((event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
-                event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) &&
-            pkgName.isNotBlank() &&
-            !isTransientSystemWindowPackage(pkgName)
+        val clsName = event.className?.toString().orEmpty()
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+            event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED
         ) {
-            currentForegroundPackage = pkgName
-            _isYouTubeForegroundActive.value = isYouTubePackage(pkgName)
+            if (isMediaProjectionDialogPackage(pkgName, clsName)) {
+                _isMediaProjectionDialogOpen.value = true
+            } else if (pkgName.isNotBlank() && !isTransientSystemWindowPackage(pkgName)) {
+                _isMediaProjectionDialogOpen.value = false
+                currentForegroundPackage = pkgName
+                _currentForegroundPackageFlow.value = pkgName
+                _isYouTubeForegroundActive.value = isYouTubePackage(pkgName)
+            }
         }
         if (!isAutoConfirmMediaProjectionArmed()) return
-        val clsName = event.className?.toString().orEmpty()
         if (!isMediaProjectionDialogPackage(pkgName, clsName)) return
 
         if (!autoConfirmInProgress.compareAndSet(false, true)) return
@@ -802,6 +806,12 @@ class CarLifeAccessibilityService : AccessibilityService() {
 
         private val _isYouTubeForegroundActive = MutableStateFlow(false)
         val isYouTubeForegroundActive: StateFlow<Boolean> = _isYouTubeForegroundActive.asStateFlow()
+
+        private val _currentForegroundPackageFlow = MutableStateFlow<String?>(null)
+        val currentForegroundPackageFlow: StateFlow<String?> = _currentForegroundPackageFlow.asStateFlow()
+
+        private val _isMediaProjectionDialogOpen = MutableStateFlow(false)
+        val isMediaProjectionDialogOpen: StateFlow<Boolean> = _isMediaProjectionDialogOpen.asStateFlow()
 
         private val YOUTUBE_PACKAGES = setOf(
             "com.google.android.youtube",

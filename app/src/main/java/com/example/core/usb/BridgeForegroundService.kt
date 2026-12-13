@@ -11,6 +11,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.hardware.display.DisplayManager
 import android.hardware.usb.UsbAccessory
 import android.hardware.usb.UsbManager
 import androidx.core.content.ContextCompat
@@ -21,7 +22,9 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import android.provider.Settings
 import android.util.Log
+import android.view.Display
 import android.view.MotionEvent
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
@@ -40,6 +43,9 @@ import com.example.core.projection.AppModePreferences
 import com.example.core.projection.CarLifeUiLayoutPreferences
 import com.example.core.projection.CarLifeViewportCalculator
 import com.example.core.projection.CockpitProjectionManager
+import com.example.core.projection.FloatingCockpitOverlay
+import com.example.core.projection.FloatingCockpitOverlayPolicy
+import com.example.core.projection.FloatingCockpitOverlayState
 import com.example.core.projection.MediaProjectionTokenStore
 import com.example.core.projection.ProjectionPipelineStats
 import com.example.core.projection.ScreenKeepAliveManager
@@ -49,6 +55,7 @@ import com.example.core.projection.VideoSourceMode
 import com.example.core.shizuku.CarLifeShizukuManager
 import com.example.feature.cockpit.AppLaunchMode
 import com.example.feature.cockpit.CarLifeLauncherRepository
+import com.example.feature.cockpit.CockpitUiStateController
 import com.example.feature.cockpit.MediaPlayerController
 import com.example.protocol.carlife.CarLifeChannel
 import com.example.protocol.carlife.CarLifeControlSessionState
@@ -670,6 +677,7 @@ class BridgeForegroundService : Service() {
         private set
 
     private lateinit var screenKeepAliveManager: ScreenKeepAliveManager
+    private lateinit var floatingCockpitOverlay: FloatingCockpitOverlay
 
     private val controlStateMachine = CarLifeControlStateMachine()
     private val videoPacketCounter = java.util.concurrent.atomic.AtomicLong(0L)
@@ -1408,6 +1416,33 @@ class BridgeForegroundService : Service() {
             isMirroringMode = activeAppMode == AppMode.MIRRORING
         )
 
+        floatingCockpitOverlay = FloatingCockpitOverlay(
+            appContext = applicationContext,
+            isVirtualDisplay = false,
+            onClick = {
+                CockpitUiStateController.navigateHomeInCockpit()
+                FloatingCockpitOverlayState.requestReturnToCockpit()
+                FloatingCockpitOverlayState.clearExternalLaunchFromCockpit()
+                floatingCockpitOverlay.dismiss()
+                val returnIntent = Intent(applicationContext, MainActivity::class.java).apply {
+                    action = MainActivity.ACTION_RETURN_TO_COCKPIT
+                    addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                            Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                            Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    )
+                }
+                runCatching { startActivity(returnIntent) }
+                    .onFailure { err ->
+                        Log.w(TAG, "Floating Cockpit return startActivity failed: ${err.message}")
+                    }
+            },
+            onPositionChanged = { fx, fy ->
+                CarLifeUiLayoutPreferences.setFloatingCockpitPosition(applicationContext, fx, fy)
+            }
+        )
+
         audioCaptureManager = CarLifeAudioCaptureManager(
             context = applicationContext,
             onSendAudioFrame = { audioFrame, isControlMsg ->
@@ -1679,6 +1714,9 @@ class BridgeForegroundService : Service() {
                                     }
                                 )
                             }
+                            if (newState is UsbTransportState.Disconnected) {
+                                FloatingCockpitOverlayState.clearExternalLaunchFromCockpit()
+                            }
                             if ((newState is UsbTransportState.Disconnected ||
                                     (newState is UsbTransportState.Error && newState.recoverable)) &&
                                 !isManualStopRequested
@@ -1693,6 +1731,37 @@ class BridgeForegroundService : Service() {
                     throw ce
                 } catch (t: Throwable) {
                     Log.w(TAG, "USB transport state collector error: ${t.message}", t)
+                }
+            }
+        }
+
+        // Observe state changes that govern the smartphone floating "Кокпит" return pill overlay
+        serviceScope.launch(Dispatchers.Main.immediate) {
+            combine(
+                combine(
+                    CarLifeUiLayoutPreferences.config,
+                    FloatingCockpitOverlayState.isMainActivityVisible,
+                    FloatingCockpitOverlayState.hasExternalLaunchFromCockpit,
+                    FloatingCockpitOverlayState.isMediaProjectionPromptActive,
+                    FloatingCockpitOverlayState.overlayPermissionRevision
+                ) { layoutCfg, mainVisible, externalLaunch, promptActive, _ ->
+                    arrayOf<Any?>(layoutCfg, mainVisible, externalLaunch, promptActive)
+                },
+                combine(
+                    usbTransport.state,
+                    projectionManager.stats,
+                    CarLifeAccessibilityService.currentForegroundPackageFlow,
+                    CarLifeAccessibilityService.isMediaProjectionDialogOpen
+                ) { transport, projStats, fgPkg, dialogOpen ->
+                    arrayOf<Any?>(transport, projStats, fgPkg, dialogOpen)
+                }
+            ) { _, _ -> Unit }.collect {
+                try {
+                    syncPhoneFloatingCockpitOverlay()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    Log.w(TAG, "FloatingCockpitOverlay collector error: ${t.message}")
                 }
             }
         }
@@ -2266,6 +2335,7 @@ class BridgeForegroundService : Service() {
                 ScreenKeepAlivePreferences.init(applicationContext)
                 CarLifeUiLayoutPreferences.init(applicationContext)
                 syncScreenKeepAliveState(force = true)
+                syncPhoneFloatingCockpitOverlay()
                 if (::projectionManager.isInitialized && projectionManager.stats.value.isRunning) {
                     val wasReady = isVideoChannelReadyForStreaming
                     val layoutCfg = CarLifeUiLayoutPreferences.config.value
@@ -2284,6 +2354,10 @@ class BridgeForegroundService : Service() {
                 autoTestJob?.cancel()
                 autoTestJob = null
                 setVideoStreamingReady(false)
+                FloatingCockpitOverlayState.clearExternalLaunchFromCockpit()
+                if (::floatingCockpitOverlay.isInitialized) {
+                    floatingCockpitOverlay.dismiss()
+                }
                 if (::screenKeepAliveManager.isInitialized) {
                     screenKeepAliveManager.stop()
                 }
@@ -2315,6 +2389,54 @@ class BridgeForegroundService : Service() {
         }
 
         return START_STICKY
+    }
+
+    private fun syncPhoneFloatingCockpitOverlay() {
+        if (!::floatingCockpitOverlay.isInitialized) return
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { syncPhoneFloatingCockpitOverlay() }
+            return
+        }
+        val layoutCfg = CarLifeUiLayoutPreferences.config.value
+        val hasOverlayPerm = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(applicationContext)
+        val isUsbConnected = ::usbTransport.isInitialized && usbTransport.state.value is UsbTransportState.Connected
+        val isProjRunning = ::projectionManager.isInitialized && projectionManager.stats.value.isRunning
+        val a11yPkg = CarLifeAccessibilityService.currentForegroundPackageFlow.value
+            ?: CarLifeAccessibilityService.instance?.currentForegroundPackage
+        val promptActive = FloatingCockpitOverlayState.isMediaProjectionPromptActive.value ||
+            CarLifeAccessibilityService.isMediaProjectionDialogOpen.value
+        val shouldShow = FloatingCockpitOverlayPolicy.shouldShowPhoneOverlay(
+            floatingCockpitButtonEnabled = layoutCfg.floatingCockpitButtonEnabled,
+            alwaysVisibleOutsideApp = layoutCfg.floatingCockpitAlwaysVisibleOutsideApp,
+            hasOverlayPermission = hasOverlayPerm,
+            isServiceActive = !isManualStopRequested,
+            isMainActivityVisible = FloatingCockpitOverlayState.isMainActivityVisible.value,
+            isUsbConnected = isUsbConnected,
+            isProjectionRunning = isProjRunning,
+            hasExternalLaunchFromCockpit = FloatingCockpitOverlayState.hasExternalLaunchFromCockpit.value,
+            currentForegroundPackage = a11yPkg,
+            isMediaProjectionPromptActive = promptActive
+        )
+        if (!shouldShow) {
+            floatingCockpitOverlay.dismiss()
+            return
+        }
+        val displayManager = applicationContext.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+        val defaultDisplay = displayManager?.getDisplay(Display.DEFAULT_DISPLAY)
+        if (defaultDisplay == null) {
+            floatingCockpitOverlay.dismiss()
+            return
+        }
+        floatingCockpitOverlay.show(
+            display = defaultDisplay,
+            xFraction = layoutCfg.floatingCockpitPosXFraction,
+            yFraction = layoutCfg.floatingCockpitPosYFraction,
+            isUsbConnected = isUsbConnected
+        )
+        floatingCockpitOverlay.updatePositionFromConfig(
+            xFraction = layoutCfg.floatingCockpitPosXFraction,
+            yFraction = layoutCfg.floatingCockpitPosYFraction
+        )
     }
 
     private fun syncScreenKeepAliveState(
@@ -2384,6 +2506,10 @@ class BridgeForegroundService : Service() {
         if (isUsbStateReceiverRegistered) {
             runCatching { applicationContext.unregisterReceiver(usbStateReceiver) }
             isUsbStateReceiverRegistered = false
+        }
+        FloatingCockpitOverlayState.clearExternalLaunchFromCockpit()
+        if (::floatingCockpitOverlay.isInitialized) {
+            floatingCockpitOverlay.dismiss()
         }
         if (::screenKeepAliveManager.isInitialized) {
             screenKeepAliveManager.stop()
