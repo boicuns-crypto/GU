@@ -285,7 +285,7 @@ enum class AppMode(
     SHIZUKU_COCKPIT(
         id = "shizuku_cockpit",
         title = "Кокпит + Shizuku (Второй экран)",
-        subtitle = "VirtualDisplay (1280×720@30fps, 160 dpi) + запуск 2ГИС/Навигатора/YouTube через Shizuku (--display) и прямой тач через InputManager."
+        subtitle = "VirtualDisplay (1280×720@30fps, 160 dpi) + запуск Яндекс Карт/Навигатора/YouTube через Shizuku (--display) и прямой тач через InputManager."
     );
 
     companion object {

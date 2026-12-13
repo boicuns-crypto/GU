@@ -1904,8 +1904,14 @@ class ExampleRobolectricTest {
       step.badge.contains("CarLife", ignoreCase = true) ||
         step.title.contains("CarLife", ignoreCase = true) ||
         step.summary.contains("CarLife", ignoreCase = true) ||
-        step.highlights.any { it.contains("CarLife", ignoreCase = true) }
+        step.highlights.any { it.contains("CarLife", ignoreCase = true) } ||
+        step.badge.contains("2ГИС", ignoreCase = true) ||
+        step.title.contains("2ГИС", ignoreCase = true) ||
+        step.summary.contains("2ГИС", ignoreCase = true) ||
+        step.highlights.any { it.contains("2ГИС", ignoreCase = true) }
     })
+    assertTrue(steps[2].highlights.any { it.contains("Кокпит") && it.contains("Поверх других окон") })
+    assertTrue(steps[3].highlights.any { it.contains("Авто") && it.contains("split-screen") })
     assertTrue(steps.all { it.badge.isNotBlank() && it.title.isNotBlank() && it.summary.isNotBlank() && it.highlights.isNotEmpty() })
     assertEquals(0, SetupGuideCatalog.resolveOptionalGuideDrawableId(context, 0))
     assertEquals(0, SetupGuideCatalog.resolveOptionalGuideDrawableId(context, 1))
@@ -1918,7 +1924,10 @@ class ExampleRobolectricTest {
     assertEquals(RequirementRelevance.OPTIONAL_FEATURE, cockpitSpec.mediaProjectionRelevance)
     assertTrue(cockpitSpec.notNeededPermissions.any { it.key == AppPermissionKey.ACCESSIBILITY })
     assertTrue(cockpitSpec.notNeededPermissions.any { it.key == AppPermissionKey.SHIZUKU })
-    assertTrue(cockpitSpec.notNeededPermissions.any { it.key == AppPermissionKey.OVERLAY })
+    assertEquals(
+      RequirementRelevance.OPTIONAL_FEATURE,
+      cockpitSpec.permissions.first { it.key == AppPermissionKey.OVERLAY }.relevance
+    )
 
     val mirroringSpec = ConnectionModeRequirements.specFor(AppMode.MIRRORING)
     assertEquals(RequirementRelevance.REQUIRED, mirroringSpec.mediaProjectionRelevance)

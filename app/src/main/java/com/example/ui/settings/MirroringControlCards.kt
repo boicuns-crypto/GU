@@ -375,7 +375,7 @@ fun ScreenKeepAliveSettingsCard(
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "Яркость 1%, переворот влево и возврат в обычный режим по USB",
+                        text = "Яркость 1%, удержание при гашении, автозапуск и автоподтверждение",
                         style = MaterialTheme.typography.labelSmall,
                         color = colorScheme.onSurfaceVariant
                     )
@@ -434,7 +434,7 @@ fun ScreenKeepAliveSettingsCard(
 
             SettingsSwitchRow(
                 title = "Не давать экрану уснуть по USB",
-                subtitle = "Удерживает экран активным (FLAG_KEEP_SCREEN_ON) во время поездки по USB в 2ГИС, YouTube и медиаплеерах",
+                subtitle = "Удерживает экран активным (FLAG_KEEP_SCREEN_ON) во время поездки по USB в Яндекс Картах, YouTube и медиаплеерах",
                 checked = config.keepScreenAwakeOverlay,
                 testTag = "screen_keep_awake_overlay_switch",
                 onCheckedChange = { enabled ->
@@ -1157,7 +1157,7 @@ fun MirroringQuickTuningCard(
                         }
                     }
 
-                    if (!AppEditionConfig.isMirrorOnly) {
+                    if (!AppEditionConfig.isMirrorOnly && layoutConfig.mirrorDpiPreset != MirrorDpiPreset.AUTO) {
                         val shizukuReady = shizukuStatus.isBinderAlive && shizukuStatus.hasPermission
                         Surface(
                             color = colorScheme.background,

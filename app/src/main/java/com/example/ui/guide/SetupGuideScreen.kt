@@ -101,8 +101,8 @@ object SetupGuideCatalog {
             title = "Подключение к Jetta VS7",
             summary = "Подключите смартфон качественным USB-кабелем к разъёму мультимедиа на Jetta VS7, перейдите на ГУ в раздел подключения смартфона и выберите «Всегда открывать JETTA Connect».",
             highlights = listOf(
-                "Перед втыканием кабеля выдайте доступ «Весь экран» во вкладке «Подключение».",
-                "При первом запросе USB отметьте «Всегда открывать JETTA Connect» и нажмите «ОК»."
+                "До подключения кабеля выберите нужный режим во вкладке «Подключение» и выдайте его обязательные доступы.",
+                "При первом запросе USB отметьте «Всегда открывать JETTA Connect» и нажмите «ОК»; для «Зеркало» или звука подтвердите «Весь экран»."
             ),
             drawableName = "guide_step_1"
         ),
@@ -119,24 +119,25 @@ object SetupGuideCatalog {
         ),
         GuideStepSpec(
             stepNumber = 3,
-            badge = "ШАГ 3 • ТАЧ И МЕДИА",
-            title = "Управление экраном и Плеер",
-            summary = "Включите службу «JETTA Connect (Управление экраном)» в Специальных возможностях для касаний с ГУ и выдайте доступ к уведомлениям для виджета музыки.",
+            badge = "ШАГ 3 • ТАЧ, ПЛЕЕР И КНОПКА",
+            title = "Управление экраном, Плеер и «Кокпит»",
+            summary = "Включите «JETTA Connect (Управление экраном)» в Спец. возможностях для тача в «Зеркало», доступ к уведомлениям для плеера и «Поверх других окон» для кнопки «Кокпит».",
             highlights = listOf(
                 "Специальные возможности → Установленные приложения → «JETTA Connect (Управление экраном)».",
-                "Доступ к уведомлениям → включите «JETTA Connect» для треков и кнопок ⏮ ⏯ ⏭."
+                "Доступ к уведомлениям → включите «JETTA Connect» для треков и кнопок ⏮ ⏯ ⏭.",
+                "Поверх других окон → для плавающей кнопки возврата «Кокпит» (автоматически появляется при подключении USB)."
             ),
             drawableName = "guide_step_3"
         ),
         GuideStepSpec(
             stepNumber = 4,
-            badge = "ШАГ 4 • РЕЖИМЫ ЭКРАНА",
-            title = "Выбор режима работы",
-            summary = "Выберите удобный сценарий работы под вашу поездку: встроенный Кокпит с картой, прямое Зеркалирование смартфона или Второй экран через Shizuku.",
+            badge = "ШАГ 4 • РЕЖИМЫ И СЦЕНАРИИ",
+            title = "Режимы работы, «Авто» и split-screen",
+            summary = "Выберите режим поездки и настройте рабочий стол под себя: добавляйте нужные приложения во вкладку «Авто», создавайте пары split-screen кнопкой «+» и возвращайтесь в меню кнопкой «Кокпит».",
             highlights = listOf(
-                "Кокпит: левая панель VW (250 px) + сетка приложений, пары split-screen и встроенный 2ГИС.",
-                "Зеркалирование: полный экран смартфона на ГУ с поддержкой 1% OLED и удержания экрана.",
-                "Кокпит + Shizuku: 2ГИС и раздельный экран приложений на втором виртуальном дисплее с панелью VW."
+                "Кокпит: левая панель VW, вкладка «Авто» с добавлением своих приложений, пары split-screen («+») и встроенные Яндекс Карты.",
+                "Зеркало: полный экран смартфона 30 FPS с чувствительностью тача, DPI, яркостью 1% OLED и удержанием экрана.",
+                "Кокпит + Shizuku: Яндекс Карты, Навигатор и раздельный экран на втором виртуальном дисплее с панелью VW и кнопкой «Кокпит»."
             ),
             drawableName = "guide_step_4"
         ),
@@ -144,10 +145,10 @@ object SetupGuideCatalog {
             stepNumber = 5,
             badge = "ШАГ 5 • SAMSUNG ONE UI",
             title = "Убрать чёрную полосу у камеры",
-            summary = "Чтобы 2ГИС и медиаплееры не оставляли чёрную полосу возле фронтальной камеры при зеркалировании, включите показ выреза камеры в настройках дисплея Samsung One UI.",
+            summary = "Чтобы Яндекс Карты, Навигатор и видеоплееры не оставляли чёрную полосу возле фронтальной камеры при зеркалировании, включите показ выреза камеры в Samsung One UI.",
             highlights = listOf(
-                "Настройки → Дисплей → Вырез камеры → выберите «Показывать вырез камеры» для 2ГИС, YouTube и JETTA Connect.",
-                "В Настройках приложения также включите «Заполнять область выреза камеры при подключении USB»."
+                "Настройки → Дисплей → Вырез камеры → выберите «Показывать вырез камеры» для Яндекс Карт, Навигатора, YouTube и JETTA Connect.",
+                "В разделе «Экран и видеопоток» в Настройках также можно включить «Заполнять область выреза камеры при подключении USB»."
             ),
             drawableName = "guide_step_5"
         ),
@@ -193,6 +194,7 @@ fun SetupGuideScreen(
     onOpenAppDetailsSettings: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onOpenNotificationListenerSettings: () -> Unit,
+    onOpenOverlaySettings: () -> Unit = {},
     onOpenDisplaySettings: () -> Unit,
     onOpenShizuku: () -> Unit,
     onOpenDeveloperSettings: () -> Unit,
@@ -442,6 +444,7 @@ fun SetupGuideScreen(
                                     onOpenAppDetailsSettings = onOpenAppDetailsSettings,
                                     onOpenAccessibilitySettings = onOpenAccessibilitySettings,
                                     onOpenNotificationListenerSettings = onOpenNotificationListenerSettings,
+                                    onOpenOverlaySettings = onOpenOverlaySettings,
                                     onOpenDisplaySettings = onOpenDisplaySettings,
                                     onOpenShizuku = onOpenShizuku,
                                     onOpenDeveloperSettings = onOpenDeveloperSettings
@@ -554,6 +557,7 @@ private fun GuideStepActionButtons(
     onOpenAppDetailsSettings: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onOpenNotificationListenerSettings: () -> Unit,
+    onOpenOverlaySettings: () -> Unit,
     onOpenDisplaySettings: () -> Unit,
     onOpenShizuku: () -> Unit,
     onOpenDeveloperSettings: () -> Unit
@@ -635,6 +639,21 @@ private fun GuideStepActionButtons(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text("Доступ к уведомлениям (Плеер)", fontWeight = FontWeight.SemiBold)
+                }
+                OutlinedButton(
+                    onClick = onOpenOverlaySettings,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("guide_action_step3_overlay_btn"),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, colorScheme.outline)
+                ) {
+                    Text(
+                        text = "Поверх других окон (кнопка «Кокпит»)",
+                        fontWeight = FontWeight.SemiBold,
+                        color = colorScheme.onSurface
+                    )
                 }
             }
         }
@@ -1168,7 +1187,7 @@ private fun Step3AccessibilityAndMediaMockup(modifier: Modifier = Modifier) {
             }
         }
 
-        // Notification Listener Mockup
+        // Notification Listener & Floating Overlay Mockup
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1181,11 +1200,6 @@ private fun Step3AccessibilityAndMediaMockup(modifier: Modifier = Modifier) {
                 modifier = Modifier.padding(10.dp),
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
-                Text(
-                    text = "Доступ к уведомлениям (Медиаплеер)",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colorScheme.onSurfaceVariant
-                )
                 Surface(
                     color = vw.successContainer,
                     shape = RoundedCornerShape(8.dp),
@@ -1194,13 +1208,13 @@ private fun Step3AccessibilityAndMediaMockup(modifier: Modifier = Modifier) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "JETTA Connect",
+                                text = "Доступ к уведомлениям",
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                 color = vw.onSuccessContainer
                             )
@@ -1208,6 +1222,33 @@ private fun Step3AccessibilityAndMediaMockup(modifier: Modifier = Modifier) {
                                 text = "Трек, обложка и кнопки ⏮ ⏯ ⏭",
                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
                                 color = vw.onSuccessContainer
+                            )
+                        }
+                        MockSwitchPill(checked = true)
+                    }
+                }
+                Surface(
+                    color = vw.infoContainer,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, vw.accentBlue.copy(alpha = 0.45f))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Поверх других окон (Overlay)",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = vw.onInfoContainer
+                            )
+                            Text(
+                                text = "Плавающая кнопка «Кокпит» при USB",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                color = vw.onInfoContainer
                             )
                         }
                         MockSwitchPill(checked = true)
@@ -1237,7 +1278,7 @@ private fun Step4ModesComparisonMockup(modifier: Modifier = Modifier) {
         // 1. Cockpit
         ModeMiniPreviewCard(
             title = "Кокпит",
-            subtitle = "Панель VW +\nсетка и карта",
+            subtitle = "Панель + Авто\nи split-screen",
             accent = vw.accentBlue,
             modifier = Modifier
                 .weight(1f)
@@ -1286,7 +1327,7 @@ private fun Step4ModesComparisonMockup(modifier: Modifier = Modifier) {
         // 2. Mirroring
         ModeMiniPreviewCard(
             title = "Зеркало",
-            subtitle = "Весь экран\nтелефона",
+            subtitle = "Экран 16:9\nи 1% OLED",
             accent = vw.statusWaitingDot,
             modifier = Modifier
                 .weight(1f)
@@ -1311,7 +1352,7 @@ private fun Step4ModesComparisonMockup(modifier: Modifier = Modifier) {
         // 3. Cockpit + Shizuku
         ModeMiniPreviewCard(
             title = "Shizuku",
-            subtitle = "Навигатор на\n2-м экране",
+            subtitle = "Яндекс Карты\nна 2-м экране",
             accent = vw.statusActiveDot,
             modifier = Modifier
                 .weight(1f)
@@ -1434,7 +1475,7 @@ private fun Step5CameraCutoutMockup(modifier: Modifier = Modifier) {
             // Highlighted app rows
             Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 CutoutMockRow(
-                    appName = "2ГИС",
+                    appName = "Яндекс Карты",
                     optionLabel = "Показывать вырез камеры",
                     accent = vw.accentBlue
                 )
@@ -1591,7 +1632,7 @@ private fun Step6ShizukuWirelessMockup(modifier: Modifier = Modifier) {
                             color = vw.onSuccessContainer
                         )
                         Text(
-                            text = "Доступны 2ГИС на 2-м экране, split-screen и 16:9",
+                            text = "Доступны Яндекс Карты на 2-м экране, split-screen и 16:9",
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                             color = vw.onSuccessContainer
                         )

@@ -73,7 +73,7 @@ object ConnectionModeRequirements {
         AppMode.COCKPIT -> ModeConnectionGuideSpec(
             mode = AppMode.COCKPIT,
             headline = "Режим «Кокпит» (панель VW + встроенная карта)",
-            summary = "Выводит на экран ГУ левую панель VW с часами/плеером, сетку приложений и встроенную карту 2ГИС.",
+            summary = "Выводит на экран ГУ левую панель VW с часами/плеером, вкладку «Авто», сценарии split-screen и встроенные Яндекс Карты.",
             mandatoryChecklistNote = "Спец. возможности и Shizuku не требуются — касания с ГУ работают напрямую внутри Кокпита.",
             mediaProjectionRelevance = RequirementRelevance.OPTIONAL_FEATURE,
             mediaProjectionBadge = "Для звука 0x0003",
@@ -103,7 +103,7 @@ object ConnectionModeRequirements {
                 PermissionRequirementSpec(
                     key = AppPermissionKey.FINE_LOCATION,
                     title = "Геолокация (ACCESS_FINE_LOCATION)",
-                    reason = "Определение позиции и маршрутов во встроенной карте 2ГИС.",
+                    reason = "Определение позиции и маршрутов во встроенной карте Яндекс Карт.",
                     relevance = RequirementRelevance.REQUIRED,
                     roleBadge = "Обязательно"
                 ),
@@ -115,16 +115,16 @@ object ConnectionModeRequirements {
                     roleBadge = "Для звука 0x0003"
                 ),
                 PermissionRequirementSpec(
+                    key = AppPermissionKey.OVERLAY,
+                    title = "Поверх других окон (Overlay)",
+                    reason = "Для плавающей кнопки возврата «Кокпит» поверх сторонних приложений (при подключении USB).",
+                    relevance = RequirementRelevance.OPTIONAL_FEATURE,
+                    roleBadge = "Кнопка «Кокпит»"
+                ),
+                PermissionRequirementSpec(
                     key = AppPermissionKey.ACCESSIBILITY,
                     title = "Специальные возможности (Accessibility)",
                     reason = "Нужно только в режиме «Зеркало» для кликов по всему экрану телефона.",
-                    relevance = RequirementRelevance.NOT_NEEDED,
-                    roleBadge = "Не требуется"
-                ),
-                PermissionRequirementSpec(
-                    key = AppPermissionKey.OVERLAY,
-                    title = "Поверх других окон (Overlay)",
-                    reason = "Нужно только в «Shizuku» (панель поверх 2ГИС) или для затемнения в «Зеркало».",
                     relevance = RequirementRelevance.NOT_NEEDED,
                     roleBadge = "Не требуется"
                 ),
@@ -171,9 +171,9 @@ object ConnectionModeRequirements {
                 PermissionRequirementSpec(
                     key = AppPermissionKey.OVERLAY,
                     title = "Поверх других окон (Overlay)",
-                    reason = "Нужно для яркости 1% OLED, автоповорота и работы при погашенном экране (KeepAlive).",
+                    reason = "Нужно для кнопки возврата «Кокпит», яркости 1% OLED, автоповорота и удержания экрана (KeepAlive).",
                     relevance = RequirementRelevance.OPTIONAL_FEATURE,
-                    roleBadge = "Для KeepAlive / 1%"
+                    roleBadge = "Кнопка «Кокпит» / 1%"
                 ),
                 PermissionRequirementSpec(
                     key = AppPermissionKey.RECORD_AUDIO,
@@ -209,7 +209,7 @@ object ConnectionModeRequirements {
         AppMode.SHIZUKU_COCKPIT -> ModeConnectionGuideSpec(
             mode = AppMode.SHIZUKU_COCKPIT,
             headline = "Режим «Кокпит + Shizuku» (второй виртуальный экран)",
-            summary = "Запускает Яндекс Карты или медиаплеер на отдельном виртуальном дисплее и рисует слева панель VW поверх.",
+            summary = "Запускает Яндекс Карты, Яндекс Навигатор и приложения на втором виртуальном дисплее и рисует слева панель VW поверх.",
             mandatoryChecklistNote = "Требуется запущенная служба Shizuku (через Отладку по Wi-Fi), Overlay и доступ к медиаплееру. Спец. возможности не нужны.",
             mediaProjectionRelevance = RequirementRelevance.OPTIONAL_FEATURE,
             mediaProjectionBadge = "Для звука 0x0003",
@@ -239,7 +239,7 @@ object ConnectionModeRequirements {
                 PermissionRequirementSpec(
                     key = AppPermissionKey.OVERLAY,
                     title = "Поверх других окон (Overlay)",
-                    reason = "Обязателен: закрепляет левую панель VW (часы, плеер) поверх приложений на втором экране.",
+                    reason = "Обязателен: закрепляет левую панель VW (часы, плеер) и кнопку возврата «Кокпит» поверх приложений на втором экране.",
                     relevance = RequirementRelevance.REQUIRED,
                     roleBadge = "Обязательно"
                 ),
