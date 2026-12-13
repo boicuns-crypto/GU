@@ -25,16 +25,19 @@ import com.example.core.projection.AppMode
 import com.example.core.projection.CarLifeUiLayoutPreferences
 import com.example.core.projection.SplitScreenPairPreferences
 import com.example.feature.cockpit.CockpitUiStateController
+import com.example.feature.cockpit.LauncherFilterPreferences
 import com.example.ui.settings.ScreenAndGeometrySettingsCard
 import com.example.ui.theme.MyApplicationTheme
 import com.example.ui.theme.ThemeMode
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -45,10 +48,12 @@ class UiComposeRobolectricTest {
     val composeRule = createEmptyComposeRule()
 
     @Test
-    fun `cockpit left panel displays Podklyuchenie tab, scenarios bar, and removes 2GIS map provider switch`() {
+    fun `cockpit left panel displays Podklyuchenie tab, scenarios menu with pinned plus button, and omits Samsung pair banner`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         SplitScreenPairPreferences.clear(context)
         CarLifeUiLayoutPreferences.clear(context)
+        LauncherFilterPreferences.resetAutoPackages(context)
+        CarLifeUiLayoutPreferences.setSamsungSplitSecondApp(context, "ru.yandex.music", "Яндекс Музыка")
         CockpitUiStateController.showGrid()
 
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
@@ -60,21 +65,31 @@ class UiComposeRobolectricTest {
             composeRule.onNodeWithText("Подключение").assertIsDisplayed()
             composeRule.onNodeWithTag("cockpit_split_pairs_bar").assertDoesNotExist()
             composeRule.onNodeWithTag("cockpit_map_provider_selector").assertDoesNotExist()
+            composeRule.onNodeWithTag("launch_cockpit_replacement_banner").assertDoesNotExist()
 
+            composeRule.onNodeWithTag("cockpit_scenarios_menu_row").assertIsDisplayed()
             composeRule.onNodeWithTag("cockpit_scenarios_bar").assertIsDisplayed()
             composeRule.onNodeWithTag("scenario_chip_preset_ymaps_ymusic").assertIsDisplayed()
             composeRule.onNodeWithTag("scenario_chip_preset_ynavi_youtube").assertIsDisplayed()
-            composeRule.onNodeWithTag("add_scenario_button").assertIsDisplayed()
+            composeRule.onNodeWithTag("add_scenario_button").assertIsDisplayed().performClick()
+
+            composeRule.mainClock.advanceTimeBy(150L)
+            composeRule.onNodeWithTag("create_split_scenario_dialog").assertIsDisplayed()
+            composeRule.onNodeWithTag("scenario_save_confirm_btn").performClick()
+            composeRule.mainClock.advanceTimeBy(150L)
+
+            assertTrue(SplitScreenPairPreferences.pairs.value.any { !it.isPreset })
         } finally {
             CockpitUiStateController.showGrid()
             SplitScreenPairPreferences.clear(context)
             CarLifeUiLayoutPreferences.clear(context)
+            LauncherFilterPreferences.resetAutoPackages(context)
             controller.pause().destroy()
         }
     }
 
     @Test
-    fun `nav_settings switches to settings_list and hides settings_map_provider_selector`() {
+    fun `nav_settings hides removed 2GIS and Samsung Cockpit replacement settings`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         SplitScreenPairPreferences.clear(context)
         CarLifeUiLayoutPreferences.clear(context)
@@ -88,6 +103,9 @@ class UiComposeRobolectricTest {
             composeRule.mainClock.advanceTimeBy(200L)
             composeRule.onNodeWithTag("settings_list").assertIsDisplayed()
             composeRule.onNodeWithTag("settings_map_provider_selector").assertDoesNotExist()
+            composeRule.onNodeWithTag("cockpit_replacement_settings_card").assertDoesNotExist()
+            composeRule.onNodeWithTag("samsung_split_screen_switch").assertDoesNotExist()
+            composeRule.onNodeWithTag("auto_launch_replacement_switch").assertDoesNotExist()
         } finally {
             CockpitUiStateController.showGrid()
             SplitScreenPairPreferences.clear(context)
@@ -97,68 +115,75 @@ class UiComposeRobolectricTest {
     }
 
     @Test
-    fun `CockpitReplacementSettingsCard exposes Window 1 and Window 2 controls, auto-launch, scenario save, and picker`() {
+    fun `Auto tab allows adding and removing installed apps via picker dialog`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         SplitScreenPairPreferences.clear(context)
         CarLifeUiLayoutPreferences.clear(context)
+        LauncherFilterPreferences.saveSelectedFilter(
+            context,
+            LauncherFilterPreferences.FILTER_AUTO
+        )
+        LauncherFilterPreferences.resetAutoPackages(context)
+        CockpitUiStateController.showGrid()
+
+        val samplePkg = "org.telegram.messenger"
+        val shadowPm = Shadows.shadowOf(context.packageManager)
+        @Suppress("DEPRECATION")
+        shadowPm.addResolveInfoForIntent(
+            android.content.Intent(android.content.Intent.ACTION_MAIN).apply {
+                addCategory(android.content.Intent.CATEGORY_LAUNCHER)
+            },
+            android.content.pm.ResolveInfo().apply {
+                activityInfo = android.content.pm.ActivityInfo().apply {
+                    packageName = samplePkg
+                    name = "$samplePkg.MainActivity"
+                    exported = true
+                }
+                nonLocalizedLabel = "Telegram"
+            }
+        )
+        kotlinx.coroutines.runBlocking {
+            com.example.feature.cockpit.CarLifeLauncherRepository.loadInstalledApps(context)
+        }
 
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         composeRule.mainClock.autoAdvance = false
         try {
-            controller.get().setContent {
-                MyApplicationTheme(themeMode = ThemeMode.DARK) {
-                    val uiLayoutConfig by CarLifeUiLayoutPreferences.config.collectAsState()
-                    Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                        com.example.ui.settings.CockpitReplacementSettingsCard(
-                            uiLayoutConfig = uiLayoutConfig
-                        )
-                    }
-                }
-            }
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            composeRule.mainClock.advanceTimeBy(400L)
+
+            composeRule.onNodeWithTag("filter_auto_apps_chip").assertIsDisplayed()
+            composeRule.onNodeWithTag("app_tile_$samplePkg").assertDoesNotExist()
+            composeRule.onNodeWithTag("add_auto_app_tile").assertIsDisplayed()
+            composeRule.onNodeWithTag("manage_auto_apps_button").assertIsDisplayed().performClick()
             composeRule.mainClock.advanceTimeBy(150L)
 
-            composeRule.onNodeWithTag("settings_map_provider_selector").assertDoesNotExist()
-            composeRule.onNodeWithTag("samsung_split_screen_switch").performScrollTo().assertIsDisplayed()
-            composeRule.onNodeWithTag("auto_launch_replacement_switch").performScrollTo().assertIsDisplayed()
-            composeRule.onNodeWithTag("samsung_split_first_app_row").performScrollTo().assertIsDisplayed()
-            composeRule.onNodeWithTag("samsung_split_second_app_row").performScrollTo().assertIsDisplayed()
-            composeRule.onNodeWithTag("pick_first_app_button").performScrollTo().assertIsDisplayed()
-            composeRule.onNodeWithTag("pick_second_app_button").performScrollTo().assertIsDisplayed()
+            composeRule.onNodeWithTag("auto_apps_picker_dialog").assertIsDisplayed()
+            composeRule.onNodeWithTag("auto_apps_search_input").assertIsDisplayed()
 
-            composeRule.onNodeWithTag("samsung_split_first_ru.yandex.yandexmaps")
-                .performScrollTo()
-                .performClick()
+            composeRule.onNodeWithTag("auto_app_toggle_$samplePkg").performClick()
             composeRule.mainClock.advanceTimeBy(120L)
-            assertEquals(
-                "ru.yandex.yandexmaps",
-                CarLifeUiLayoutPreferences.config.value.samsungSplitFirstPackage
-            )
+            assertTrue(LauncherFilterPreferences.initAutoApps(context).customPackages.contains(samplePkg))
 
-            composeRule.onNodeWithTag("auto_launch_replacement_switch")
-                .performScrollTo()
-                .performClick()
-            composeRule.mainClock.advanceTimeBy(120L)
-            assertTrue(CarLifeUiLayoutPreferences.config.value.autoLaunchReplacementOnConnect)
+            composeRule.onNodeWithTag("auto_apps_done_btn").performClick()
+            composeRule.mainClock.advanceTimeBy(150L)
+            composeRule.onNodeWithTag("auto_apps_picker_dialog").assertDoesNotExist()
+            composeRule.onNodeWithTag("app_tile_$samplePkg").assertIsDisplayed()
 
-            composeRule.onNodeWithTag("save_split_scenario_btn")
-                .performScrollTo()
-                .performClick()
+            // Remove back via header add/manage button
+            composeRule.onNodeWithTag("manage_auto_apps_button").performClick()
             composeRule.mainClock.advanceTimeBy(120L)
-            assertTrue(
-                SplitScreenPairPreferences.pairs.value.any {
-                    it.primaryPackage == "ru.yandex.yandexmaps" && !it.isPreset
-                }
-            )
-
-            composeRule.onNodeWithTag("pick_first_app_button")
-                .performScrollTo()
-                .performClick()
+            composeRule.onNodeWithTag("auto_app_toggle_$samplePkg").performClick()
             composeRule.mainClock.advanceTimeBy(120L)
-            composeRule.onNodeWithTag("settings_app_picker_dialog").assertIsDisplayed()
-            composeRule.onNodeWithTag("settings_app_picker_search").assertIsDisplayed()
+            assertFalse(LauncherFilterPreferences.initAutoApps(context).customPackages.contains(samplePkg))
+            composeRule.onNodeWithTag("auto_apps_done_btn").performClick()
+            composeRule.mainClock.advanceTimeBy(120L)
+            composeRule.onNodeWithTag("app_tile_$samplePkg").assertDoesNotExist()
         } finally {
+            CockpitUiStateController.showGrid()
             SplitScreenPairPreferences.clear(context)
             CarLifeUiLayoutPreferences.clear(context)
+            LauncherFilterPreferences.resetAutoPackages(context)
             controller.pause().destroy()
         }
     }

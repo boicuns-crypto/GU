@@ -40,6 +40,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -50,6 +51,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -124,6 +126,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 
 /**
  * Installed launchable application entry resolved via [PackageManager.queryIntentActivities].
@@ -166,15 +169,25 @@ enum class AppLaunchMode(
     }
 }
 
+data class AutoTabCustomization(
+    val customPackages: Set<String> = emptySet(),
+    val hiddenPackages: Set<String> = emptySet()
+)
+
 /**
- * Persistent SharedPreferences store for the selected Launcher app filter (`Авто` vs `Все`),
- * defaulting to [FILTER_AUTO] (`1`) on startup.
+ * Persistent SharedPreferences store for the selected Launcher app filter (`Авто` vs `Все`)
+ * and user-curated applications inside the `Авто` tab, defaulting to [FILTER_AUTO] (`1`).
  */
 object LauncherFilterPreferences {
     const val PREFS_NAME = "carlife_bridge_prefs"
     const val KEY_LAUNCHER_APP_FILTER = "launcher_app_filter"
+    const val KEY_CUSTOM_AUTO_PACKAGES = "custom_auto_packages_json"
+    const val KEY_HIDDEN_AUTO_PACKAGES = "hidden_auto_packages_json"
     const val FILTER_ALL = 0
     const val FILTER_AUTO = 1
+
+    private val _autoAppsCustomization = MutableStateFlow(AutoTabCustomization())
+    val autoAppsCustomization: StateFlow<AutoTabCustomization> = _autoAppsCustomization.asStateFlow()
 
     fun loadSelectedFilter(context: Context): Int {
         return runCatching {
@@ -196,6 +209,96 @@ object LauncherFilterPreferences {
                 .putInt(KEY_LAUNCHER_APP_FILTER, normalized)
                 .apply()
         }
+    }
+
+    fun initAutoApps(context: Context): AutoTabCustomization {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val loaded = AutoTabCustomization(
+            customPackages = decodePackageSet(prefs.getString(KEY_CUSTOM_AUTO_PACKAGES, null)),
+            hiddenPackages = decodePackageSet(prefs.getString(KEY_HIDDEN_AUTO_PACKAGES, null))
+        )
+        _autoAppsCustomization.value = loaded
+        return loaded
+    }
+
+    fun isIncludedInAutoTab(
+        app: InstalledAppInfo,
+        customization: AutoTabCustomization = _autoAppsCustomization.value
+    ): Boolean {
+        val pkg = app.packageName
+        if (customization.hiddenPackages.contains(pkg)) return false
+        return app.isAutomotivePriority || customization.customPackages.contains(pkg)
+    }
+
+    fun addAutoPackage(context: Context?, packageName: String): AutoTabCustomization {
+        val cleanPkg = packageName.trim()
+        if (cleanPkg.isEmpty()) return _autoAppsCustomization.value
+        val cur = _autoAppsCustomization.value
+        val updated = AutoTabCustomization(
+            customPackages = cur.customPackages + cleanPkg,
+            hiddenPackages = cur.hiddenPackages - cleanPkg
+        )
+        persistAutoCustomization(context, updated)
+        _autoAppsCustomization.value = updated
+        return updated
+    }
+
+    fun removeAutoPackage(context: Context?, packageName: String): AutoTabCustomization {
+        val cleanPkg = packageName.trim()
+        if (cleanPkg.isEmpty()) return _autoAppsCustomization.value
+        val cur = _autoAppsCustomization.value
+        val updated = AutoTabCustomization(
+            customPackages = cur.customPackages - cleanPkg,
+            hiddenPackages = cur.hiddenPackages + cleanPkg
+        )
+        persistAutoCustomization(context, updated)
+        _autoAppsCustomization.value = updated
+        return updated
+    }
+
+    fun toggleAutoPackage(context: Context?, app: InstalledAppInfo): AutoTabCustomization {
+        return if (isIncludedInAutoTab(app, _autoAppsCustomization.value)) {
+            removeAutoPackage(context, app.packageName)
+        } else {
+            addAutoPackage(context, app.packageName)
+        }
+    }
+
+    fun resetAutoPackages(context: Context?): AutoTabCustomization {
+        val cleared = AutoTabCustomization()
+        persistAutoCustomization(context, cleared)
+        _autoAppsCustomization.value = cleared
+        return cleared
+    }
+
+    private fun persistAutoCustomization(context: Context?, customization: AutoTabCustomization) {
+        if (context == null) return
+        runCatching {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.edit()
+                .putString(KEY_CUSTOM_AUTO_PACKAGES, encodePackageSet(customization.customPackages))
+                .putString(KEY_HIDDEN_AUTO_PACKAGES, encodePackageSet(customization.hiddenPackages))
+                .commit()
+        }
+    }
+
+    private fun encodePackageSet(packages: Set<String>): String {
+        val array = JSONArray()
+        packages.sorted().forEach { array.put(it) }
+        return array.toString()
+    }
+
+    private fun decodePackageSet(raw: String?): Set<String> {
+        if (raw.isNullOrBlank()) return emptySet()
+        return runCatching {
+            val array = JSONArray(raw)
+            buildSet {
+                for (i in 0 until array.length()) {
+                    val pkg = array.optString(i).trim()
+                    if (pkg.isNotEmpty()) add(pkg)
+                }
+            }
+        }.getOrDefault(emptySet())
     }
 }
 
@@ -1107,14 +1210,6 @@ object CarLifeLauncherRepository {
         }
 
         val currentMode = _appLaunchMode.value
-        val useSamsungSplit = CarLifeUiLayoutPreferences.config.value.samsungSplitScreenLaunchEnabled &&
-            currentMode != AppLaunchMode.SHIZUKU_VIRTUAL_DISPLAY
-        if (useSamsungSplit) {
-            val splitStarted = runCatching { launchInSamsungSplitScreen(context, app) }.getOrDefault(false)
-            if (splitStarted) {
-                return true
-            }
-        }
 
         if (currentMode == AppLaunchMode.SHIZUKU_VIRTUAL_DISPLAY) {
             if (targetDisplayId == Display.DEFAULT_DISPLAY) {
@@ -1276,6 +1371,7 @@ fun CarLifeAppLauncherScreen(
     val activeRightPane by CockpitUiStateController.activeRightPane.collectAsState()
     val activeSplitPair by CockpitUiStateController.activeSplitPair.collectAsState()
     val splitScenarios by SplitScreenPairPreferences.pairs.collectAsState()
+    val autoCustomization by LauncherFilterPreferences.autoAppsCustomization.collectAsState()
     val mapController = remember { EmbeddedCockpitMapController() }
 
     var selectedFilter by remember {
@@ -1288,6 +1384,7 @@ fun CarLifeAppLauncherScreen(
     var hasEverOpenedEmbeddedMap by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
+        LauncherFilterPreferences.initAutoApps(context)
         SplitScreenPairPreferences.init(context)
         CarLifeLauncherRepository.loadInstalledApps(context)
     }
@@ -1307,9 +1404,11 @@ fun CarLifeAppLauncherScreen(
         }
     }
 
-    val filteredApps = remember(apps, selectedFilter) {
+    val filteredApps = remember(apps, selectedFilter, autoCustomization) {
         when (selectedFilter) {
-            LauncherFilterPreferences.FILTER_AUTO -> apps.filter { it.isAutomotivePriority }.ifEmpty { apps }
+            LauncherFilterPreferences.FILTER_AUTO -> apps.filter {
+                LauncherFilterPreferences.isIncludedInAutoTab(it, autoCustomization)
+            }
             else -> apps
         }
     }
@@ -1485,7 +1584,7 @@ fun CarLifeAppLauncherScreen(
                                     allApps = apps,
                                     totalAppCount = apps.size,
                                     selectedFilter = selectedFilter,
-                                    layoutConfig = layoutConfig,
+                                    autoCustomization = autoCustomization,
                                     splitScenarios = splitScenarios,
                                     isWideScreen = true,
                                     onSelectFilter = updateSelectedFilter,
@@ -1501,15 +1600,11 @@ fun CarLifeAppLauncherScreen(
                                             targetDisplayId = virtualDisplayId
                                         )
                                     },
-                                    onLaunchReplacement = {
-                                        CarLifeLauncherRepository.launchSamsungAppOrPair(
-                                            context = context,
-                                            firstPackage = layoutConfig.samsungSplitFirstPackage,
-                                            secondPackage = layoutConfig.samsungSplitSecondPackage,
-                                            firstLabel = layoutConfig.samsungSplitFirstLabel,
-                                            secondLabel = layoutConfig.samsungSplitSecondLabel,
-                                            targetDisplayId = virtualDisplayId
-                                        )
+                                    onToggleAutoApp = { app ->
+                                        LauncherFilterPreferences.toggleAutoPackage(context, app)
+                                    },
+                                    onResetAutoApps = {
+                                        LauncherFilterPreferences.resetAutoPackages(context)
                                     },
                                     onLaunchScenario = { pair ->
                                         SplitScreenPairPreferences.setActivePair(context, pair.id)
@@ -1646,7 +1741,7 @@ fun CarLifeAppLauncherScreen(
                                     allApps = apps,
                                     totalAppCount = apps.size,
                                     selectedFilter = selectedFilter,
-                                    layoutConfig = layoutConfig,
+                                    autoCustomization = autoCustomization,
                                     splitScenarios = splitScenarios,
                                     isWideScreen = false,
                                     onSelectFilter = updateSelectedFilter,
@@ -1662,15 +1757,11 @@ fun CarLifeAppLauncherScreen(
                                             targetDisplayId = virtualDisplayId
                                         )
                                     },
-                                    onLaunchReplacement = {
-                                        CarLifeLauncherRepository.launchSamsungAppOrPair(
-                                            context = context,
-                                            firstPackage = layoutConfig.samsungSplitFirstPackage,
-                                            secondPackage = layoutConfig.samsungSplitSecondPackage,
-                                            firstLabel = layoutConfig.samsungSplitFirstLabel,
-                                            secondLabel = layoutConfig.samsungSplitSecondLabel,
-                                            targetDisplayId = virtualDisplayId
-                                        )
+                                    onToggleAutoApp = { app ->
+                                        LauncherFilterPreferences.toggleAutoPackage(context, app)
+                                    },
+                                    onResetAutoApps = {
+                                        LauncherFilterPreferences.resetAutoPackages(context)
                                     },
                                     onLaunchScenario = { pair ->
                                         SplitScreenPairPreferences.setActivePair(context, pair.id)
@@ -1906,22 +1997,24 @@ private fun InstalledAppsGridPanel(
     allApps: List<InstalledAppInfo>,
     totalAppCount: Int,
     selectedFilter: Int,
-    layoutConfig: CarLifeUiLayoutConfig,
+    autoCustomization: AutoTabCustomization,
     splitScenarios: List<SplitScreenPair>,
     isWideScreen: Boolean,
     onSelectFilter: (Int) -> Unit,
     onRefreshApps: () -> Unit,
     onLaunchApp: (InstalledAppInfo) -> Unit,
-    onLaunchReplacement: () -> Unit,
+    onToggleAutoApp: (InstalledAppInfo) -> Unit,
+    onResetAutoApps: () -> Unit,
     onLaunchScenario: (SplitScreenPair) -> Unit,
     onAddScenario: (String, String, String, String, String) -> Unit,
     onDeleteScenario: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
     val colorScheme = MaterialTheme.colorScheme
     val vw = MaterialTheme.vwColors
     var showAddScenarioDialog by remember { mutableStateOf(false) }
+    var showManageAutoAppsDialog by remember { mutableStateOf(false) }
+    val isAutoTabSelected = selectedFilter == LauncherFilterPreferences.FILTER_AUTO
 
     Card(
         modifier = modifier.fillMaxSize(),
@@ -1970,10 +2063,31 @@ private fun InstalledAppsGridPanel(
                         ) {
                             FilterTabChip(
                                 label = "Авто",
-                                selected = selectedFilter == LauncherFilterPreferences.FILTER_AUTO,
+                                selected = isAutoTabSelected,
                                 testTag = "filter_auto_apps_chip",
                                 onClick = { onSelectFilter(LauncherFilterPreferences.FILTER_AUTO) }
                             )
+                            if (isAutoTabSelected) {
+                                Surface(
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .clip(RoundedCornerShape(9.dp))
+                                        .clickable { showManageAutoAppsDialog = true }
+                                        .testTag("manage_auto_apps_button"),
+                                    color = colorScheme.primaryContainer.copy(alpha = 0.65f),
+                                    shape = RoundedCornerShape(9.dp),
+                                    border = BorderStroke(1.dp, colorScheme.primary.copy(alpha = 0.55f))
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Default.Add,
+                                            contentDescription = "Добавить приложения во вкладку Авто",
+                                            tint = colorScheme.primary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
                             FilterTabChip(
                                 label = "Все (${com.example.ui.theme.formatThousands(totalAppCount)})",
                                 selected = selectedFilter == LauncherFilterPreferences.FILTER_ALL,
@@ -2002,193 +2116,92 @@ private fun InstalledAppsGridPanel(
                         }
                     }
 
-                    // Option 1: quick banner when an external Window 1 (instead of Cockpit) is configured
-                    if (layoutConfig.samsungSplitFirstPackage.isNotBlank() ||
-                        layoutConfig.samsungSplitSecondPackage.isNotBlank()
-                    ) {
-                        val firstTitle = if (layoutConfig.samsungSplitFirstPackage.isBlank()) {
-                            "Кокпит"
-                        } else {
-                            CarLifeLauncherRepository.resolveAppDisplayName(
-                                context = context,
-                                packageName = layoutConfig.samsungSplitFirstPackage,
-                                preferredLabel = layoutConfig.samsungSplitFirstLabel
-                            )
-                        }
-                        val secondTitle = if (layoutConfig.samsungSplitSecondPackage.isBlank()) {
-                            ""
-                        } else {
-                            CarLifeLauncherRepository.resolveAppDisplayName(
-                                context = context,
-                                packageName = layoutConfig.samsungSplitSecondPackage,
-                                preferredLabel = layoutConfig.samsungSplitSecondLabel
-                            )
-                        }
-                        val pairSummary = if (secondTitle.isBlank()) {
-                            firstTitle
-                        } else {
-                            "$firstTitle + $secondTitle"
-                        }
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable(onClick = onLaunchReplacement)
-                                .testTag("launch_cockpit_replacement_banner"),
-                            color = colorScheme.primaryContainer.copy(alpha = 0.55f),
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, colorScheme.primary.copy(alpha = 0.45f))
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = if (layoutConfig.samsungSplitFirstPackage.isNotBlank()) {
-                                            "Вместо Кокпита: $pairSummary"
-                                        } else {
-                                            "Пара Samsung: $pairSummary"
-                                        },
-                                        style = MaterialTheme.typography.labelMedium.copy(
-                                            fontWeight = FontWeight.SemiBold
-                                        ),
-                                        color = colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = if (layoutConfig.autoLaunchReplacementOnConnect) {
-                                            "Автозапуск при USB включён • Нажмите для запуска сейчас"
-                                        } else {
-                                            "Нажмите, чтобы открыть сразу в разделении / вместо Кокпита"
-                                        },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                Surface(
-                                    color = colorScheme.primary,
-                                    shape = RoundedCornerShape(8.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.PlayArrow,
-                                            contentDescription = "Запустить",
-                                            tint = colorScheme.onPrimary,
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                        Text(
-                                            text = "Открыть",
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                fontWeight = FontWeight.SemiBold
-                                            ),
-                                            color = colorScheme.onPrimary
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Option 3: Quick scenarios strip (dual apps or single app instead of Cockpit)
-                    LazyRow(
+                    // Split-screen scenarios menu with pinned '+' button opening scenario creation dialog
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .testTag("cockpit_scenarios_bar"),
+                            .testTag("cockpit_scenarios_menu_row"),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        lazyItems(
-                            items = splitScenarios,
-                            key = { it.id }
-                        ) { scenario ->
-                            Surface(
-                                modifier = Modifier
-                                    .heightIn(min = 38.dp)
-                                    .clip(RoundedCornerShape(9.dp))
-                                    .clickable { onLaunchScenario(scenario) }
-                                    .testTag("scenario_chip_${scenario.id}"),
-                                color = colorScheme.surfaceVariant,
-                                shape = RoundedCornerShape(9.dp),
-                                border = BorderStroke(1.dp, colorScheme.outline)
+                        Surface(
+                            modifier = Modifier
+                                .widthIn(min = 48.dp)
+                                .heightIn(min = 40.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .clickable { showAddScenarioDialog = true }
+                                .testTag("add_scenario_button"),
+                            color = colorScheme.primaryContainer.copy(alpha = 0.7f),
+                            shape = RoundedCornerShape(9.dp),
+                            border = BorderStroke(1.dp, colorScheme.primary.copy(alpha = 0.6f))
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                contentAlignment = Alignment.Center
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.PlayArrow,
-                                        contentDescription = null,
-                                        tint = vw.accentBlue,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Text(
-                                        text = scenario.name,
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontFamily = FontFamily.SansSerif,
-                                            fontWeight = FontWeight.SemiBold
-                                        ),
-                                        color = colorScheme.onSurface,
-                                        maxLines = 1
-                                    )
-                                    if (!scenario.isPreset) {
-                                        Icon(
-                                            imageVector = Icons.Default.Close,
-                                            contentDescription = "Удалить сценарий ${scenario.name}",
-                                            tint = colorScheme.onSurfaceVariant,
-                                            modifier = Modifier
-                                                .size(16.dp)
-                                                .clip(CircleShape)
-                                                .clickable { onDeleteScenario(scenario.id) }
-                                                .testTag("delete_scenario_${scenario.id}")
-                                        )
-                                    }
-                                }
+                                Icon(
+                                    imageVector = Icons.Default.Add,
+                                    contentDescription = "Добавить разделение экрана",
+                                    tint = colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
                             }
                         }
 
-                        item(key = "add_scenario_btn") {
-                            Surface(
-                                modifier = Modifier
-                                    .heightIn(min = 38.dp)
-                                    .clip(RoundedCornerShape(9.dp))
-                                    .clickable { showAddScenarioDialog = true }
-                                    .testTag("add_scenario_button"),
-                                color = colorScheme.primaryContainer.copy(alpha = 0.55f),
-                                shape = RoundedCornerShape(9.dp),
-                                border = BorderStroke(1.dp, colorScheme.primary.copy(alpha = 0.5f))
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        LazyRow(
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("cockpit_scenarios_bar"),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            lazyItems(
+                                items = splitScenarios,
+                                key = { it.id }
+                            ) { scenario ->
+                                Surface(
+                                    modifier = Modifier
+                                        .heightIn(min = 40.dp)
+                                        .clip(RoundedCornerShape(9.dp))
+                                        .clickable { onLaunchScenario(scenario) }
+                                        .testTag("scenario_chip_${scenario.id}"),
+                                    color = colorScheme.surfaceVariant,
+                                    shape = RoundedCornerShape(9.dp),
+                                    border = BorderStroke(1.dp, colorScheme.outline)
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Add,
-                                        contentDescription = "Создать сценарий",
-                                        tint = colorScheme.primary,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Text(
-                                        text = "Сценарий",
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontFamily = FontFamily.SansSerif,
-                                            fontWeight = FontWeight.SemiBold
-                                        ),
-                                        color = colorScheme.primary,
-                                        maxLines = 1
-                                    )
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.PlayArrow,
+                                            contentDescription = null,
+                                            tint = vw.accentBlue,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            text = scenario.name,
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontFamily = FontFamily.SansSerif,
+                                                fontWeight = FontWeight.SemiBold
+                                            ),
+                                            color = colorScheme.onSurface,
+                                            maxLines = 1
+                                        )
+                                        if (!scenario.isPreset) {
+                                            Icon(
+                                                imageVector = Icons.Default.Close,
+                                                contentDescription = "Удалить сценарий ${scenario.name}",
+                                                tint = colorScheme.onSurfaceVariant,
+                                                modifier = Modifier
+                                                    .size(16.dp)
+                                                    .clip(CircleShape)
+                                                    .clickable { onDeleteScenario(scenario.id) }
+                                                    .testTag("delete_scenario_${scenario.id}")
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -2210,7 +2223,7 @@ private fun InstalledAppsGridPanel(
                     )
                 }
 
-                if (apps.isEmpty()) {
+                if (allApps.isEmpty() && !isAutoTabSelected) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -2254,10 +2267,28 @@ private fun InstalledAppsGridPanel(
                                 onClick = { onLaunchApp(app) }
                             )
                         }
+
+                        if (isAutoTabSelected) {
+                            item(key = "add_auto_app_tile") {
+                                AddAutoAppGridTile(
+                                    onClick = { showManageAutoAppsDialog = true }
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
+    }
+
+    if (showManageAutoAppsDialog) {
+        ManageAutoAppsDialog(
+            installedApps = allApps,
+            customization = autoCustomization,
+            onToggleApp = onToggleAutoApp,
+            onResetDefaults = onResetAutoApps,
+            onDismiss = { showManageAutoAppsDialog = false }
+        )
     }
 
     if (showAddScenarioDialog) {
@@ -2273,6 +2304,239 @@ private fun InstalledAppsGridPanel(
 }
 
 @Composable
+private fun AddAutoAppGridTile(
+    onClick: () -> Unit
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(56.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .testTag("add_auto_app_tile"),
+        color = colorScheme.primaryContainer.copy(alpha = 0.45f),
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, colorScheme.primary.copy(alpha = 0.55f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 3.dp, vertical = 3.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(26.dp)
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(colorScheme.primary.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Add,
+                    contentDescription = "Добавить приложение во вкладку Авто",
+                    tint = colorScheme.primary,
+                    modifier = Modifier.size(17.dp)
+                )
+            }
+            Spacer(modifier = Modifier.height(3.dp))
+            Text(
+                text = "Добавить",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = FontFamily.SansSerif,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 10.sp,
+                    lineHeight = 11.5.sp
+                ),
+                color = colorScheme.primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+    }
+}
+
+@Composable
+private fun ManageAutoAppsDialog(
+    installedApps: List<InstalledAppInfo>,
+    customization: AutoTabCustomization,
+    onToggleApp: (InstalledAppInfo) -> Unit,
+    onResetDefaults: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    var searchQuery by remember { mutableStateOf("") }
+
+    // Keep ordering stable during a dialog session so toggling an item doesn't make rows jump
+    val orderedApps = remember(installedApps) {
+        val initialCustomization = LauncherFilterPreferences.autoAppsCustomization.value
+        installedApps.sortedWith(
+            compareByDescending<InstalledAppInfo> {
+                LauncherFilterPreferences.isIncludedInAutoTab(it, initialCustomization)
+            }.thenBy { it.label.lowercase(Locale.getDefault()) }
+        )
+    }
+
+    val filtered = remember(orderedApps, searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        if (q.isEmpty()) orderedApps
+        else orderedApps.filter {
+            it.label.lowercase().contains(q) || it.packageName.lowercase().contains(q)
+        }
+    }
+    val selectedCount = remember(installedApps, customization) {
+        installedApps.count { LauncherFilterPreferences.isIncludedInAutoTab(it, customization) }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        modifier = Modifier.testTag("auto_apps_picker_dialog"),
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Приложения во вкладке «Авто»",
+                    style = MaterialTheme.typography.titleMedium
+                )
+                Text(
+                    text = "Выбрано: $selectedCount из ${installedApps.size}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text("Поиск приложения…") },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                Icon(Icons.Default.Close, contentDescription = "Очистить поиск")
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("auto_apps_search_input")
+                )
+
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 180.dp, max = 260.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    lazyItems(
+                        items = filtered,
+                        key = { "${it.packageName}/${it.activityName}" }
+                    ) { app ->
+                        val included = LauncherFilterPreferences.isIncludedInAutoTab(app, customization)
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { onToggleApp(app) }
+                                .testTag("auto_app_toggle_${app.packageName}"),
+                            color = if (included) {
+                                colorScheme.primaryContainer.copy(alpha = 0.5f)
+                            } else {
+                                colorScheme.surface
+                            },
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (included) colorScheme.primary.copy(alpha = 0.6f)
+                                else colorScheme.outline.copy(alpha = 0.5f)
+                            )
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (app.iconBitmap != null) {
+                                    Image(
+                                        bitmap = app.iconBitmap,
+                                        contentDescription = app.label,
+                                        modifier = Modifier
+                                            .size(26.dp)
+                                            .clip(RoundedCornerShape(6.dp))
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = CockpitIcons.AppsGrid,
+                                        contentDescription = app.label,
+                                        tint = colorScheme.primary,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = app.label,
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = FontWeight.SemiBold
+                                        ),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = app.packageName,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Surface(
+                                    color = if (included) colorScheme.primary else colorScheme.surfaceVariant,
+                                    shape = RoundedCornerShape(7.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (included) Icons.Default.Check else Icons.Default.Add,
+                                        contentDescription = if (included) "Добавлено в Авто" else "Добавить в Авто",
+                                        tint = if (included) colorScheme.onPrimary else colorScheme.onSurfaceVariant,
+                                        modifier = Modifier
+                                            .padding(6.dp)
+                                            .size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("auto_apps_done_btn")
+            ) {
+                Text("Готово")
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onResetDefaults,
+                modifier = Modifier.testTag("auto_apps_reset_btn")
+            ) {
+                Text("Сброс")
+            }
+        }
+    )
+}
+
+@Composable
 private fun CreateSplitScenarioDialog(
     installedApps: List<InstalledAppInfo>,
     onDismiss: () -> Unit,
@@ -2283,8 +2547,8 @@ private fun CreateSplitScenarioDialog(
     var editingSlot by remember { mutableIntStateOf(1) }
     var firstPkg by remember { mutableStateOf(SplitScreenPairPreferences.PKG_YANDEX_MAPS) }
     var firstLabel by remember { mutableStateOf("Яндекс Карты") }
-    var secondPkg by remember { mutableStateOf("") }
-    var secondLabel by remember { mutableStateOf("Только 1 окно") }
+    var secondPkg by remember { mutableStateOf(SplitScreenPairPreferences.PKG_YANDEX_MUSIC) }
+    var secondLabel by remember { mutableStateOf("Яндекс Музыка") }
 
     val filtered = remember(installedApps, searchQuery) {
         val q = searchQuery.trim().lowercase()
@@ -2296,11 +2560,27 @@ private fun CreateSplitScenarioDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        modifier = Modifier.testTag("create_split_scenario_dialog"),
         title = {
-            Text(
-                text = "Новый сценарий вместо Кокпита",
-                style = MaterialTheme.typography.titleMedium
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Выбор пары для разделения экрана",
+                    style = MaterialTheme.typography.titleMedium
+                )
+                val summary = when {
+                    firstPkg.isBlank() && secondPkg.isBlank() -> "Выберите приложения"
+                    firstPkg.isBlank() -> "Кокпит + $secondLabel"
+                    secondPkg.isBlank() -> "$firstLabel (1 окно)"
+                    else -> "$firstLabel + $secondLabel"
+                }
+                Text(
+                    text = "Пара: $summary",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         },
         text = {
             Column(
@@ -2314,6 +2594,7 @@ private fun CreateSplitScenarioDialog(
                     Surface(
                         modifier = Modifier
                             .weight(1f)
+                            .heightIn(min = 48.dp)
                             .clip(RoundedCornerShape(8.dp))
                             .clickable { editingSlot = 1 }
                             .testTag("scenario_slot_1_btn"),
@@ -2322,7 +2603,7 @@ private fun CreateSplitScenarioDialog(
                         border = BorderStroke(1.dp, if (editingSlot == 1) colorScheme.primary else colorScheme.outline)
                     ) {
                         Column(modifier = Modifier.padding(8.dp)) {
-                            Text("Окно 1 (вместо Кокпита)", style = MaterialTheme.typography.labelSmall, color = colorScheme.onSurfaceVariant)
+                            Text("Окно 1 (левое)", style = MaterialTheme.typography.labelSmall, color = colorScheme.onSurfaceVariant)
                             Text(
                                 text = firstLabel.ifBlank { "Кокпит" },
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
@@ -2334,6 +2615,7 @@ private fun CreateSplitScenarioDialog(
                     Surface(
                         modifier = Modifier
                             .weight(1f)
+                            .heightIn(min = 48.dp)
                             .clip(RoundedCornerShape(8.dp))
                             .clickable { editingSlot = 2 }
                             .testTag("scenario_slot_2_btn"),
@@ -2342,7 +2624,7 @@ private fun CreateSplitScenarioDialog(
                         border = BorderStroke(1.dp, if (editingSlot == 2) colorScheme.primary else colorScheme.outline)
                     ) {
                         Column(modifier = Modifier.padding(8.dp)) {
-                            Text("Окно 2 (рядом)", style = MaterialTheme.typography.labelSmall, color = colorScheme.onSurfaceVariant)
+                            Text("Окно 2 (правое)", style = MaterialTheme.typography.labelSmall, color = colorScheme.onSurfaceVariant)
                             Text(
                                 text = if (secondPkg.isBlank()) "Только 1 окно" else secondLabel,
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
@@ -2364,6 +2646,7 @@ private fun CreateSplitScenarioDialog(
                         .testTag("scenario_app_search_input")
                 )
 
+                val currentSlotPkg = if (editingSlot == 1) firstPkg else secondPkg
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2371,9 +2654,11 @@ private fun CreateSplitScenarioDialog(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     item(key = "slot_none_option") {
+                        val isNoneSelected = currentSlotPkg.isBlank()
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(8.dp))
                                 .clickable {
                                     if (editingSlot == 1) {
@@ -2384,8 +2669,16 @@ private fun CreateSplitScenarioDialog(
                                         secondLabel = "Только 1 окно"
                                     }
                                 },
-                            color = colorScheme.surfaceVariant,
-                            shape = RoundedCornerShape(8.dp)
+                            color = if (isNoneSelected) {
+                                colorScheme.primaryContainer.copy(alpha = 0.55f)
+                            } else {
+                                colorScheme.surfaceVariant
+                            },
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (isNoneSelected) colorScheme.primary else colorScheme.outline.copy(alpha = 0.4f)
+                            )
                         ) {
                             Text(
                                 text = if (editingSlot == 1) "Кокпит JETTA Connect (по умолчанию)" else "Только 1 окно (без второго приложения)",
@@ -2399,9 +2692,11 @@ private fun CreateSplitScenarioDialog(
                         items = filtered,
                         key = { "${it.packageName}/${it.activityName}" }
                     ) { app ->
+                        val isSlotSelected = currentSlotPkg == app.packageName
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(8.dp))
                                 .clickable {
                                     if (editingSlot == 1) {
@@ -2411,10 +2706,18 @@ private fun CreateSplitScenarioDialog(
                                         secondPkg = app.packageName
                                         secondLabel = app.label
                                     }
-                                },
-                            color = colorScheme.surface,
+                                }
+                                .testTag("scenario_picker_app_${app.packageName}"),
+                            color = if (isSlotSelected) {
+                                colorScheme.primaryContainer.copy(alpha = 0.55f)
+                            } else {
+                                colorScheme.surface
+                            },
                             shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(1.dp, colorScheme.outline.copy(alpha = 0.5f))
+                            border = BorderStroke(
+                                1.dp,
+                                if (isSlotSelected) colorScheme.primary else colorScheme.outline.copy(alpha = 0.5f)
+                            )
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
@@ -2443,6 +2746,14 @@ private fun CreateSplitScenarioDialog(
                                         color = colorScheme.onSurfaceVariant,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (isSlotSelected) {
+                                    Icon(
+                                        imageVector = Icons.Default.Check,
+                                        contentDescription = "Выбрано",
+                                        tint = colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
                                     )
                                 }
                             }

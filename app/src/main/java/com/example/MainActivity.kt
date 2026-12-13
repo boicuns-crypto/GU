@@ -167,7 +167,6 @@ import com.example.feature.cockpit.MediaPlayerController
 import com.example.feature.cockpit.MediaState
 import com.example.protocol.carlife.CarLifeChannel
 import com.example.ui.guide.SetupGuideScreen
-import com.example.ui.settings.CockpitReplacementSettingsCard
 import com.example.ui.settings.MirroringQuickTuningCard
 import com.example.ui.settings.ScreenAndGeometrySettingsCard
 import com.example.ui.settings.ScreenKeepAliveSettingsCard
@@ -293,7 +292,6 @@ class MainActivity : ComponentActivity() {
             val isUsbConnected = usbConnectedEpoch > 0L
             val isStreamingOrProjecting = runtimeState.isVideoChannelReadyForStreaming ||
                 runtimeState.projectionStats.isRunning
-            var lastAutoLaunchedReplacementEpoch by rememberSaveable { mutableLongStateOf(0L) }
             val shouldFillCutout = ScreenKeepAliveManager.shouldApplyDisplayCutoutFill(
                 fillCameraCutoutOnUsb = keepAliveConfig.fillCameraCutoutOnUsb,
                 isUsbConnected = isUsbConnected,
@@ -324,34 +322,6 @@ class MainActivity : ComponentActivity() {
                     hideSystemBars = shouldFillCutout,
                     enableFullCutout = shouldFillCutout
                 )
-            }
-
-            LaunchedEffect(
-                usbConnectedEpoch,
-                isStreamingOrProjecting,
-                uiLayoutConfig.autoLaunchReplacementOnConnect,
-                uiLayoutConfig.samsungSplitFirstPackage,
-                uiLayoutConfig.samsungSplitSecondPackage
-            ) {
-                if (usbConnectedEpoch <= 0L) {
-                    lastAutoLaunchedReplacementEpoch = 0L
-                } else if (
-                    isStreamingOrProjecting &&
-                    uiLayoutConfig.autoLaunchReplacementOnConnect &&
-                    lastAutoLaunchedReplacementEpoch != usbConnectedEpoch &&
-                    (uiLayoutConfig.samsungSplitFirstPackage.isNotBlank() ||
-                        uiLayoutConfig.samsungSplitSecondPackage.isNotBlank())
-                ) {
-                    lastAutoLaunchedReplacementEpoch = usbConnectedEpoch
-                    delay(350L)
-                    CarLifeLauncherRepository.launchSamsungAppOrPair(
-                        context = this@MainActivity,
-                        firstPackage = uiLayoutConfig.samsungSplitFirstPackage,
-                        secondPackage = uiLayoutConfig.samsungSplitSecondPackage,
-                        firstLabel = uiLayoutConfig.samsungSplitFirstLabel,
-                        secondLabel = uiLayoutConfig.samsungSplitSecondLabel
-                    )
-                }
             }
 
             SideEffect {
@@ -3889,12 +3859,6 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
                             )
                         )
                     }
-
-                    CockpitReplacementSettingsCard(
-                        uiLayoutConfig = uiLayoutConfig,
-                        isMirrorOnly = isMirrorOnly,
-                        onNotifyServiceConfigChanged = notifyServiceConfigChanged
-                    )
 
                     // Переключатель «Оформление»: Авто | Светлая | Тёмная
                     Row(

@@ -3174,13 +3174,9 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun `samsung split-screen launcher falls back safely when SecurityException occurs`() {
+  fun `samsung split-screen launcher handles SecurityException safely while direct app launch succeeds`() {
     val baseContext = ApplicationProvider.getApplicationContext<Context>()
-    CarLifeUiLayoutPreferences.clear(baseContext)
-    CarLifeUiLayoutPreferences.setSamsungSplitScreenLaunchEnabled(baseContext, true)
-    CarLifeUiLayoutPreferences.setSamsungSplitSecondPackage(baseContext, "ru.yandex.music")
-
-    var fallbackStarted = false
+    var normalLaunchStarted = false
     val throwingSplitContext = object : ContextWrapper(baseContext) {
       override fun getApplicationContext(): Context = this
 
@@ -3192,11 +3188,11 @@ class ExampleRobolectricTest {
         if ((intent?.flags ?: 0) and Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT != 0) {
           throw SecurityException("Adjacent flag blocked")
         }
-        fallbackStarted = true
+        normalLaunchStarted = true
       }
 
       override fun startActivity(intent: Intent?, options: Bundle?) {
-        fallbackStarted = true
+        startActivity(intent)
       }
     }
 
@@ -3208,16 +3204,62 @@ class ExampleRobolectricTest {
         label = "JETTA Connect",
         iconBitmap = null
       )
-      val ok = CarLifeLauncherRepository.launchAppOnVirtualDisplay(
+      val splitOk = CarLifeLauncherRepository.launchInSamsungSplitScreen(
+        context = throwingSplitContext,
+        primaryApp = testApp,
+        secondPackage = "",
+        secondLabel = ""
+      )
+      assertFalse(splitOk)
+
+      val directOk = CarLifeLauncherRepository.launchAppOnVirtualDisplay(
         context = throwingSplitContext,
         app = testApp,
         targetDisplayId = 0
       )
-      assertTrue(ok)
-      assertTrue(fallbackStarted)
+      assertTrue(directOk)
+      assertTrue(normalLaunchStarted)
     } finally {
       CarLifeLauncherRepository.setAppLaunchMode(AppLaunchMode.VIRTUAL_DISPLAY_IF_AVAILABLE)
-      CarLifeUiLayoutPreferences.clear(baseContext)
+    }
+  }
+
+  @Test
+  fun `LauncherFilterPreferences persists custom added and hidden Auto tab apps`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    com.example.feature.cockpit.LauncherFilterPreferences.resetAutoPackages(context)
+    try {
+      val customApp = InstalledAppInfo(
+        label = "Telegram",
+        packageName = "org.telegram.messenger",
+        activityName = "org.telegram.ui.LaunchActivity",
+        iconBitmap = null,
+        isAutomotivePriority = false
+      )
+      val builtInApp = InstalledAppInfo(
+        label = "Яндекс Карты",
+        packageName = "ru.yandex.yandexmaps",
+        activityName = "ru.yandex.yandexmaps.MapActivity",
+        iconBitmap = null,
+        isAutomotivePriority = true
+      )
+
+      assertFalse(com.example.feature.cockpit.LauncherFilterPreferences.isIncludedInAutoTab(customApp))
+      assertTrue(com.example.feature.cockpit.LauncherFilterPreferences.isIncludedInAutoTab(builtInApp))
+
+      com.example.feature.cockpit.LauncherFilterPreferences.addAutoPackage(context, customApp.packageName)
+      com.example.feature.cockpit.LauncherFilterPreferences.removeAutoPackage(context, builtInApp.packageName)
+
+      val reloaded = com.example.feature.cockpit.LauncherFilterPreferences.initAutoApps(context)
+      assertTrue(com.example.feature.cockpit.LauncherFilterPreferences.isIncludedInAutoTab(customApp, reloaded))
+      assertFalse(com.example.feature.cockpit.LauncherFilterPreferences.isIncludedInAutoTab(builtInApp, reloaded))
+
+      com.example.feature.cockpit.LauncherFilterPreferences.resetAutoPackages(context)
+      val afterReset = com.example.feature.cockpit.LauncherFilterPreferences.initAutoApps(context)
+      assertFalse(com.example.feature.cockpit.LauncherFilterPreferences.isIncludedInAutoTab(customApp, afterReset))
+      assertTrue(com.example.feature.cockpit.LauncherFilterPreferences.isIncludedInAutoTab(builtInApp, afterReset))
+    } finally {
+      com.example.feature.cockpit.LauncherFilterPreferences.resetAutoPackages(context)
     }
   }
 
