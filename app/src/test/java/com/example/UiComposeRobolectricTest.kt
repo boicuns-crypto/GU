@@ -275,9 +275,13 @@ class UiComposeRobolectricTest {
             composeRule.onNodeWithTag("floating_cockpit_grant_overlay_btn").performScrollTo().assertIsDisplayed().performClick()
             assertEquals(1, overlaySettingsClicks)
 
-            composeRule.onNodeWithTag("floating_cockpit_always_visible_switch").performScrollTo().performClick()
+            assertTrue(CarLifeUiLayoutPreferences.config.value.floatingCockpitOnlyWhenUsbConnected)
+            composeRule.onNodeWithTag("floating_cockpit_only_usb_switch").performScrollTo().performClick()
             composeRule.mainClock.advanceTimeBy(100L)
-            assertTrue(CarLifeUiLayoutPreferences.config.value.floatingCockpitAlwaysVisibleOutsideApp)
+            assertFalse(CarLifeUiLayoutPreferences.config.value.floatingCockpitOnlyWhenUsbConnected)
+            composeRule.onNodeWithTag("floating_cockpit_only_usb_switch").performScrollTo().performClick()
+            composeRule.mainClock.advanceTimeBy(100L)
+            assertTrue(CarLifeUiLayoutPreferences.config.value.floatingCockpitOnlyWhenUsbConnected)
 
             composeRule.onNodeWithTag("floating_cockpit_reset_pos_btn").performScrollTo().performClick()
             composeRule.mainClock.advanceTimeBy(100L)
@@ -287,7 +291,7 @@ class UiComposeRobolectricTest {
             composeRule.onNodeWithTag("floating_cockpit_button_switch").performScrollTo().performClick()
             composeRule.mainClock.advanceTimeBy(100L)
             assertFalse(CarLifeUiLayoutPreferences.config.value.floatingCockpitButtonEnabled)
-            assertTrue(serviceNotifiedCount >= 3)
+            assertTrue(serviceNotifiedCount >= 4)
         } finally {
             CarLifeUiLayoutPreferences.clear(context)
             controller.pause().destroy()

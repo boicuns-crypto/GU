@@ -72,7 +72,8 @@ object FloatingCockpitOverlayPolicy {
 
     fun shouldShowPhoneOverlay(
         floatingCockpitButtonEnabled: Boolean,
-        alwaysVisibleOutsideApp: Boolean,
+        onlyWhenUsbConnected: Boolean = true,
+        alwaysVisibleOutsideApp: Boolean = !onlyWhenUsbConnected,
         hasOverlayPermission: Boolean,
         isServiceActive: Boolean,
         isMainActivityVisible: Boolean,
@@ -91,7 +92,11 @@ object FloatingCockpitOverlayPolicy {
         if (CarLifeAccessibilityService.isMediaProjectionDialogPackage(currentForegroundPackage, null)) {
             return false
         }
+        if (onlyWhenUsbConnected) {
+            return isUsbConnected
+        }
         return alwaysVisibleOutsideApp ||
+            !onlyWhenUsbConnected ||
             isUsbConnected ||
             isProjectionRunning ||
             hasExternalLaunchFromCockpit
@@ -102,8 +107,13 @@ object FloatingCockpitOverlayPolicy {
         appMode: AppMode,
         isShizukuLauncherGridVisible: Boolean,
         pinAppsWindowInCarLife: Boolean,
-        hasOverlayPermission: Boolean
+        hasOverlayPermission: Boolean,
+        onlyWhenUsbConnected: Boolean = true,
+        isUsbConnected: Boolean = true
     ): Boolean {
+        if (onlyWhenUsbConnected && !isUsbConnected) {
+            return false
+        }
         return floatingCockpitButtonEnabled &&
             hasOverlayPermission &&
             appMode == AppMode.SHIZUKU_COCKPIT &&

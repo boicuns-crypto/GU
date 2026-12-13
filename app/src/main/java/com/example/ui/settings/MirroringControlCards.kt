@@ -1291,7 +1291,8 @@ fun FloatingCockpitSettingsCard(
     val badgeLabel = when {
         !layoutConfig.floatingCockpitButtonEnabled -> "ВЫКЛ"
         !hasOverlayPermission -> "НУЖЕН OVERLAY"
-        else -> "АКТИВНА"
+        layoutConfig.floatingCockpitOnlyWhenUsbConnected -> "ТОЛЬКО USB"
+        else -> "ВСЕГДА"
     }
 
     Card(
@@ -1350,17 +1351,17 @@ fun FloatingCockpitSettingsCard(
             )
 
             SettingsSwitchRow(
-                title = "Показывать всегда (даже без USB)",
-                subtitle = if (layoutConfig.floatingCockpitAlwaysVisibleOutsideApp) {
-                    "Вкл — появляется всегда при сворачивании приложения (удобно для теста без кабеля)"
+                title = "Показывать при подключении USB (убирать при отключении)",
+                subtitle = if (layoutConfig.floatingCockpitOnlyWhenUsbConnected) {
+                    "Вкл (по умолчанию) — кнопка появляется при подключении USB-кабеля и сразу убирается при отключении"
                 } else {
-                    "Выкл — только при активном USB, трансляции или запуске приложения из Кокпита"
+                    "Выкл — кнопка возврата «Кокпит» отображается поверх других приложений даже без USB"
                 },
-                checked = layoutConfig.floatingCockpitAlwaysVisibleOutsideApp,
+                checked = layoutConfig.floatingCockpitOnlyWhenUsbConnected,
                 enabled = layoutConfig.floatingCockpitButtonEnabled,
-                testTag = "floating_cockpit_always_visible_switch",
+                testTag = "floating_cockpit_only_usb_switch",
                 onCheckedChange = { enabled ->
-                    CarLifeUiLayoutPreferences.setFloatingCockpitAlwaysVisibleOutsideApp(context, enabled)
+                    CarLifeUiLayoutPreferences.setFloatingCockpitOnlyWhenUsbConnected(context, enabled)
                     onNotifyServiceConfigChanged()
                 }
             )

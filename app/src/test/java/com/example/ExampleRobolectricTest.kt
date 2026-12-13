@@ -3569,11 +3569,11 @@ class ExampleRobolectricTest {
   fun `floatingCockpitOverlayPolicy enforces visibility across MainActivity, USB, MediaProjection prompt, and VirtualDisplay`() {
     val policy = com.example.core.projection.FloatingCockpitOverlayPolicy
 
-    // Phone display rules
+    // USB-only mode enabled (default): shows when USB is connected outside MainActivity
     assertTrue(
       policy.shouldShowPhoneOverlay(
         floatingCockpitButtonEnabled = true,
-        alwaysVisibleOutsideApp = false,
+        onlyWhenUsbConnected = true,
         hasOverlayPermission = true,
         isServiceActive = true,
         isMainActivityVisible = false,
@@ -3584,24 +3584,26 @@ class ExampleRobolectricTest {
         isMediaProjectionPromptActive = false
       )
     )
-    assertTrue(
+    // USB-only mode enabled: immediately hidden when USB disconnects, even if background projection or external launch is active
+    assertFalse(
       policy.shouldShowPhoneOverlay(
         floatingCockpitButtonEnabled = true,
-        alwaysVisibleOutsideApp = false,
+        onlyWhenUsbConnected = true,
         hasOverlayPermission = true,
         isServiceActive = true,
         isMainActivityVisible = false,
         isUsbConnected = false,
-        isProjectionRunning = false,
+        isProjectionRunning = true,
         hasExternalLaunchFromCockpit = true,
         currentForegroundPackage = "ru.yandex.yandexnavi",
         isMediaProjectionPromptActive = false
       )
     )
+    // USB-only mode disabled: shows outside MainActivity even without USB
     assertTrue(
       policy.shouldShowPhoneOverlay(
         floatingCockpitButtonEnabled = true,
-        alwaysVisibleOutsideApp = true,
+        onlyWhenUsbConnected = false,
         hasOverlayPermission = true,
         isServiceActive = true,
         isMainActivityVisible = false,
@@ -3617,7 +3619,7 @@ class ExampleRobolectricTest {
     assertFalse(
       policy.shouldShowPhoneOverlay(
         floatingCockpitButtonEnabled = true,
-        alwaysVisibleOutsideApp = true,
+        onlyWhenUsbConnected = false,
         hasOverlayPermission = true,
         isServiceActive = true,
         isMainActivityVisible = true,
@@ -3631,7 +3633,7 @@ class ExampleRobolectricTest {
     assertFalse(
       policy.shouldShowPhoneOverlay(
         floatingCockpitButtonEnabled = true,
-        alwaysVisibleOutsideApp = true,
+        onlyWhenUsbConnected = false,
         hasOverlayPermission = true,
         isServiceActive = true,
         isMainActivityVisible = false,
@@ -3645,7 +3647,7 @@ class ExampleRobolectricTest {
     assertFalse(
       policy.shouldShowPhoneOverlay(
         floatingCockpitButtonEnabled = true,
-        alwaysVisibleOutsideApp = true,
+        onlyWhenUsbConnected = false,
         hasOverlayPermission = true,
         isServiceActive = true,
         isMainActivityVisible = false,
@@ -3659,7 +3661,7 @@ class ExampleRobolectricTest {
     assertFalse(
       policy.shouldShowPhoneOverlay(
         floatingCockpitButtonEnabled = false,
-        alwaysVisibleOutsideApp = true,
+        onlyWhenUsbConnected = false,
         hasOverlayPermission = true,
         isServiceActive = true,
         isMainActivityVisible = false,
@@ -3673,7 +3675,7 @@ class ExampleRobolectricTest {
     assertFalse(
       policy.shouldShowPhoneOverlay(
         floatingCockpitButtonEnabled = true,
-        alwaysVisibleOutsideApp = true,
+        onlyWhenUsbConnected = false,
         hasOverlayPermission = false,
         isServiceActive = true,
         isMainActivityVisible = false,
@@ -3684,29 +3686,39 @@ class ExampleRobolectricTest {
         isMediaProjectionPromptActive = false
       )
     )
-    assertFalse(
-      policy.shouldShowPhoneOverlay(
-        floatingCockpitButtonEnabled = true,
-        alwaysVisibleOutsideApp = false,
-        hasOverlayPermission = true,
-        isServiceActive = true,
-        isMainActivityVisible = false,
-        isUsbConnected = false,
-        isProjectionRunning = false,
-        hasExternalLaunchFromCockpit = false,
-        currentForegroundPackage = "ru.yandex.yandexmaps",
-        isMediaProjectionPromptActive = false
-      )
-    )
 
-    // VirtualDisplay rules
+    // VirtualDisplay rules (including USB-only gating)
     assertTrue(
       policy.shouldShowVirtualDisplayOverlay(
         floatingCockpitButtonEnabled = true,
         appMode = AppMode.SHIZUKU_COCKPIT,
         isShizukuLauncherGridVisible = false,
         pinAppsWindowInCarLife = false,
-        hasOverlayPermission = true
+        hasOverlayPermission = true,
+        onlyWhenUsbConnected = true,
+        isUsbConnected = true
+      )
+    )
+    assertFalse(
+      policy.shouldShowVirtualDisplayOverlay(
+        floatingCockpitButtonEnabled = true,
+        appMode = AppMode.SHIZUKU_COCKPIT,
+        isShizukuLauncherGridVisible = false,
+        pinAppsWindowInCarLife = false,
+        hasOverlayPermission = true,
+        onlyWhenUsbConnected = true,
+        isUsbConnected = false
+      )
+    )
+    assertTrue(
+      policy.shouldShowVirtualDisplayOverlay(
+        floatingCockpitButtonEnabled = true,
+        appMode = AppMode.SHIZUKU_COCKPIT,
+        isShizukuLauncherGridVisible = false,
+        pinAppsWindowInCarLife = false,
+        hasOverlayPermission = true,
+        onlyWhenUsbConnected = false,
+        isUsbConnected = false
       )
     )
     assertFalse(
@@ -3715,7 +3727,9 @@ class ExampleRobolectricTest {
         appMode = AppMode.SHIZUKU_COCKPIT,
         isShizukuLauncherGridVisible = true,
         pinAppsWindowInCarLife = false,
-        hasOverlayPermission = true
+        hasOverlayPermission = true,
+        onlyWhenUsbConnected = true,
+        isUsbConnected = true
       )
     )
     assertFalse(
@@ -3724,7 +3738,9 @@ class ExampleRobolectricTest {
         appMode = AppMode.SHIZUKU_COCKPIT,
         isShizukuLauncherGridVisible = false,
         pinAppsWindowInCarLife = true,
-        hasOverlayPermission = true
+        hasOverlayPermission = true,
+        onlyWhenUsbConnected = true,
+        isUsbConnected = true
       )
     )
     assertFalse(
@@ -3733,7 +3749,9 @@ class ExampleRobolectricTest {
         appMode = AppMode.COCKPIT,
         isShizukuLauncherGridVisible = false,
         pinAppsWindowInCarLife = false,
-        hasOverlayPermission = true
+        hasOverlayPermission = true,
+        onlyWhenUsbConnected = true,
+        isUsbConnected = true
       )
     )
 
@@ -3782,19 +3800,26 @@ class ExampleRobolectricTest {
     try {
       val defaults = com.example.core.projection.CarLifeUiLayoutPreferences.init(context)
       assertTrue(defaults.floatingCockpitButtonEnabled)
+      assertTrue(defaults.floatingCockpitOnlyWhenUsbConnected)
       assertFalse(defaults.floatingCockpitAlwaysVisibleOutsideApp)
       assertEquals(0.03f, defaults.floatingCockpitPosXFraction, 0.001f)
       assertEquals(0.18f, defaults.floatingCockpitPosYFraction, 0.001f)
 
       com.example.core.projection.CarLifeUiLayoutPreferences.setFloatingCockpitButtonEnabled(context, false)
-      com.example.core.projection.CarLifeUiLayoutPreferences.setFloatingCockpitAlwaysVisibleOutsideApp(context, true)
+      com.example.core.projection.CarLifeUiLayoutPreferences.setFloatingCockpitOnlyWhenUsbConnected(context, false)
       com.example.core.projection.CarLifeUiLayoutPreferences.setFloatingCockpitPosition(context, 0.81f, 0.64f)
 
       val reloaded = com.example.core.projection.CarLifeUiLayoutPreferences.init(context)
       assertFalse(reloaded.floatingCockpitButtonEnabled)
+      assertFalse(reloaded.floatingCockpitOnlyWhenUsbConnected)
       assertTrue(reloaded.floatingCockpitAlwaysVisibleOutsideApp)
       assertEquals(0.81f, reloaded.floatingCockpitPosXFraction, 0.001f)
       assertEquals(0.64f, reloaded.floatingCockpitPosYFraction, 0.001f)
+
+      com.example.core.projection.CarLifeUiLayoutPreferences.setFloatingCockpitOnlyWhenUsbConnected(context, true)
+      val usbOnlyReloaded = com.example.core.projection.CarLifeUiLayoutPreferences.init(context)
+      assertTrue(usbOnlyReloaded.floatingCockpitOnlyWhenUsbConnected)
+      assertFalse(usbOnlyReloaded.floatingCockpitAlwaysVisibleOutsideApp)
 
       com.example.core.projection.CarLifeUiLayoutPreferences.resetFloatingCockpitPosition(context)
       val afterReset = com.example.core.projection.CarLifeUiLayoutPreferences.init(context)

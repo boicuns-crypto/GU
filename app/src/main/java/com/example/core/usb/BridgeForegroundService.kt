@@ -2407,6 +2407,7 @@ class BridgeForegroundService : Service() {
             CarLifeAccessibilityService.isMediaProjectionDialogOpen.value
         val shouldShow = FloatingCockpitOverlayPolicy.shouldShowPhoneOverlay(
             floatingCockpitButtonEnabled = layoutCfg.floatingCockpitButtonEnabled,
+            onlyWhenUsbConnected = layoutCfg.floatingCockpitOnlyWhenUsbConnected,
             alwaysVisibleOutsideApp = layoutCfg.floatingCockpitAlwaysVisibleOutsideApp,
             hasOverlayPermission = hasOverlayPerm,
             isServiceActive = !isManualStopRequested,

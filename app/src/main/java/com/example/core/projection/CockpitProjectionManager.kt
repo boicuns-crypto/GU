@@ -713,7 +713,9 @@ class CockpitProjectionManager(
             appMode = appMode,
             isShizukuLauncherGridVisible = isShizukuLauncherGridVisible,
             pinAppsWindowInCarLife = pinAppsWindow,
-            hasOverlayPermission = canOverlay
+            hasOverlayPermission = canOverlay,
+            onlyWhenUsbConnected = cfgNow.floatingCockpitOnlyWhenUsbConnected,
+            isUsbConnected = isVideoChannelReadyForStreaming
         )
         if (shouldShowVdFloating) {
             val vdOverlay = floatingCockpitVdOverlay ?: FloatingCockpitOverlay(
@@ -1000,6 +1002,12 @@ class CockpitProjectionManager(
         } else {
             awaitingFirstIdrAfterGateOpen.set(true)
             isVideoChannelReadyForStreaming = true
+        }
+        if (virtualDisplay != null && appMode == AppMode.SHIZUKU_COCKPIT) {
+            mainHandler.post {
+                val cfg = CarLifeUiLayoutPreferences.config.value
+                syncShizukuOverlaysAndTaskBounds(cfg.pinAppsWindowInCarLife, cfg.force16by9Format)
+            }
         }
     }
 

@@ -95,6 +95,7 @@ data class CarLifeUiLayoutConfig(
     val autoLaunchReplacementOnConnect: Boolean = false,
     val clusterNavigationOutputEnabled: Boolean = false,
     val floatingCockpitButtonEnabled: Boolean = true,
+    val floatingCockpitOnlyWhenUsbConnected: Boolean = true,
     val floatingCockpitAlwaysVisibleOutsideApp: Boolean = false,
     val floatingCockpitPosXFraction: Float = CarLifeUiLayoutPreferences.DEFAULT_FLOATING_COCKPIT_POS_X_FRACTION,
     val floatingCockpitPosYFraction: Float = CarLifeUiLayoutPreferences.DEFAULT_FLOATING_COCKPIT_POS_Y_FRACTION,
@@ -131,6 +132,7 @@ object CarLifeUiLayoutPreferences {
     const val KEY_AUTO_LAUNCH_REPLACEMENT_ON_CONNECT = "auto_launch_replacement_on_connect"
     const val KEY_CLUSTER_NAV_OUTPUT_ENABLED = "cluster_nav_output_enabled"
     const val KEY_FLOATING_COCKPIT_BUTTON_ENABLED = "floating_cockpit_button_enabled"
+    const val KEY_FLOATING_COCKPIT_ONLY_USB = "floating_cockpit_only_when_usb_connected"
     const val KEY_FLOATING_COCKPIT_ALWAYS_VISIBLE = "floating_cockpit_always_visible"
     const val KEY_FLOATING_COCKPIT_POS_X = "floating_cockpit_pos_x"
     const val KEY_FLOATING_COCKPIT_POS_Y = "floating_cockpit_pos_y"
@@ -175,7 +177,14 @@ object CarLifeUiLayoutPreferences {
         val autoLaunchReplacement = prefs.getBoolean(KEY_AUTO_LAUNCH_REPLACEMENT_ON_CONNECT, false)
         val clusterNavEnabled = prefs.getBoolean(KEY_CLUSTER_NAV_OUTPUT_ENABLED, false)
         val floatingEnabled = prefs.getBoolean(KEY_FLOATING_COCKPIT_BUTTON_ENABLED, true)
-        val floatingAlwaysVisible = prefs.getBoolean(KEY_FLOATING_COCKPIT_ALWAYS_VISIBLE, false)
+        val floatingOnlyWhenUsb = if (prefs.contains(KEY_FLOATING_COCKPIT_ONLY_USB)) {
+            prefs.getBoolean(KEY_FLOATING_COCKPIT_ONLY_USB, true)
+        } else if (prefs.contains(KEY_FLOATING_COCKPIT_ALWAYS_VISIBLE)) {
+            !prefs.getBoolean(KEY_FLOATING_COCKPIT_ALWAYS_VISIBLE, false)
+        } else {
+            true
+        }
+        val floatingAlwaysVisible = !floatingOnlyWhenUsb
         val floatingPosX = prefs.getFloat(KEY_FLOATING_COCKPIT_POS_X, DEFAULT_FLOATING_COCKPIT_POS_X_FRACTION)
             .takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: DEFAULT_FLOATING_COCKPIT_POS_X_FRACTION
         val floatingPosY = prefs.getFloat(KEY_FLOATING_COCKPIT_POS_Y, DEFAULT_FLOATING_COCKPIT_POS_Y_FRACTION)
@@ -192,6 +201,7 @@ object CarLifeUiLayoutPreferences {
             autoLaunchReplacementOnConnect = autoLaunchReplacement,
             clusterNavigationOutputEnabled = clusterNavEnabled,
             floatingCockpitButtonEnabled = floatingEnabled,
+            floatingCockpitOnlyWhenUsbConnected = floatingOnlyWhenUsb,
             floatingCockpitAlwaysVisibleOutsideApp = floatingAlwaysVisible,
             floatingCockpitPosXFraction = floatingPosX,
             floatingCockpitPosYFraction = floatingPosY
@@ -331,17 +341,24 @@ object CarLifeUiLayoutPreferences {
         return updated
     }
 
-    fun setFloatingCockpitAlwaysVisibleOutsideApp(context: Context?, alwaysVisible: Boolean): CarLifeUiLayoutConfig {
-        val updated = _config.value.copy(floatingCockpitAlwaysVisibleOutsideApp = alwaysVisible)
+    fun setFloatingCockpitOnlyWhenUsbConnected(context: Context?, onlyWhenUsb: Boolean): CarLifeUiLayoutConfig {
+        val updated = _config.value.copy(
+            floatingCockpitOnlyWhenUsbConnected = onlyWhenUsb,
+            floatingCockpitAlwaysVisibleOutsideApp = !onlyWhenUsb
+        )
         if (context != null) {
             val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             prefs.edit()
-                .putBoolean(KEY_FLOATING_COCKPIT_ALWAYS_VISIBLE, alwaysVisible)
+                .putBoolean(KEY_FLOATING_COCKPIT_ONLY_USB, onlyWhenUsb)
+                .putBoolean(KEY_FLOATING_COCKPIT_ALWAYS_VISIBLE, !onlyWhenUsb)
                 .commit()
         }
         _config.value = updated
         return updated
     }
+
+    fun setFloatingCockpitAlwaysVisibleOutsideApp(context: Context?, alwaysVisible: Boolean): CarLifeUiLayoutConfig =
+        setFloatingCockpitOnlyWhenUsbConnected(context, !alwaysVisible)
 
     fun setFloatingCockpitPosition(
         context: Context?,
