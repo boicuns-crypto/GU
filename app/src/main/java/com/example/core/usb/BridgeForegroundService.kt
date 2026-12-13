@@ -66,6 +66,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -81,6 +83,8 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Diagnostic log entry representing a captured or injected CarLife binary packet.
@@ -633,8 +637,19 @@ class BridgeForegroundService : Service() {
     }
 
     private val binder = LocalBinder()
-    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val serviceScope = CoroutineScope(
+        SupervisorJob() +
+            Dispatchers.IO +
+            CoroutineExceptionHandler { _, t ->
+                Log.w(TAG, "Bridge service scope error: ${t.message}")
+            }
+    )
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val audioLifecycleMutex = Mutex()
+    private val audioResetLock = Any()
+
+    @Volatile
+    private var pendingAudioResetJob: Job? = null
 
     @Volatile
     private var lastHardKeyTimestampMs: Long = 0L
@@ -748,41 +763,45 @@ class BridgeForegroundService : Service() {
 
     private val usbStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            when (intent.action) {
-                ACTION_SYSTEM_USB_STATE -> {
-                    val connected = intent.getBooleanExtra("connected", false)
-                    val accessoryMode = intent.getBooleanExtra("accessory", false)
-                    if (!connected && !accessoryMode) {
+            runCatching {
+                when (intent.action) {
+                    ACTION_SYSTEM_USB_STATE -> {
+                        val connected = intent.getBooleanExtra("connected", false)
+                        val accessoryMode = intent.getBooleanExtra("accessory", false)
+                        if (!connected && !accessoryMode) {
+                            lastPermissionRequestedAccessoryKey = null
+                            lastAutoReconnectAttemptMs = -1L
+                            return
+                        }
+                        if (isManualStopRequested) return
+                        val currentState = if (::usbTransport.isInitialized) {
+                            usbTransport.state.value
+                        } else {
+                            return
+                        }
+                        if (currentState is UsbTransportState.Disconnected ||
+                            currentState is UsbTransportState.Error
+                        ) {
+                            triggerAutoReconnectIfAccessoryPresent("USB_STATE connected/accessory")
+                        }
+                    }
+
+                    UsbManager.ACTION_USB_ACCESSORY_ATTACHED -> {
+                        if (!::usbTransport.isInitialized) return
+                        isManualStopRequested = false
                         lastPermissionRequestedAccessoryKey = null
                         lastAutoReconnectAttemptMs = -1L
-                        return
-                    }
-                    if (isManualStopRequested) return
-                    val currentState = if (::usbTransport.isInitialized) {
-                        usbTransport.state.value
-                    } else {
-                        return
-                    }
-                    if (currentState is UsbTransportState.Disconnected ||
-                        currentState is UsbTransportState.Error
-                    ) {
-                        triggerAutoReconnectIfAccessoryPresent("USB_STATE connected/accessory")
+                        val attached = extractAccessory(intent)
+                        serviceScope.launch {
+                            usbTransport.connect(
+                                accessory = attached ?: usbTransport.findCarLifeAccessory(),
+                                forceReopen = false
+                            )
+                        }
                     }
                 }
-
-                UsbManager.ACTION_USB_ACCESSORY_ATTACHED -> {
-                    if (!::usbTransport.isInitialized) return
-                    isManualStopRequested = false
-                    lastPermissionRequestedAccessoryKey = null
-                    lastAutoReconnectAttemptMs = -1L
-                    val attached = extractAccessory(intent)
-                    serviceScope.launch {
-                        usbTransport.connect(
-                            accessory = attached ?: usbTransport.findCarLifeAccessory(),
-                            forceReopen = false
-                        )
-                    }
-                }
+            }.onFailure { err ->
+                Log.w(TAG, "usbStateReceiver error: ${err.message}")
             }
         }
     }
@@ -802,6 +821,9 @@ class BridgeForegroundService : Service() {
                 resetVideoLogFlags()
                 audioPacketCounter.set(0L)
                 controlStateMachine.reset()
+                if (::projectionManager.isInitialized) {
+                    projectionManager.resetTouchState()
+                }
                 if (VideoResolutionPreferences.isApplyResolutionOnCableConnect(applicationContext)) {
                     val nextAuto = VideoResolutionPreferences.isAutoHuResolution(applicationContext)
                     val nextW = if (nextAuto) {
@@ -860,6 +882,9 @@ class BridgeForegroundService : Service() {
                 resetVideoLogFlags()
                 audioPacketCounter.set(0L)
                 controlStateMachine.reset()
+                if (::projectionManager.isInitialized) {
+                    projectionManager.resetTouchState()
+                }
                 controlStateMachine.setAutoHuResolution(isAutoHuResolution)
                 controlStateMachine.setPreferredResolution(activeWidth, activeHeight)
                 return true
@@ -1078,24 +1103,52 @@ class BridgeForegroundService : Service() {
         hasSentAudioInitInSession = true
     }
 
+    private fun scheduleAudioCaptureReset(expectedSessionEpochMs: Long) {
+        if (!::audioCaptureManager.isInitialized) return
+        val job = serviceScope.launch {
+            audioLifecycleMutex.withLock {
+                // If scheduled from a disconnect (-1L), skip if a newer USB session is already active & capturing.
+                val liveEpoch = synchronized(sessionStateLock) { currentTransportSessionEpochMs }
+                if (expectedSessionEpochMs <= 0L && liveEpoch > 0L) {
+                    return@withLock
+                }
+                runCatching {
+                    audioCaptureManager.stopCapture(sendMediaStop = false)
+                    audioCaptureManager.restorePhoneSpeakerVolume()
+                }.onFailure { err ->
+                    Log.w(TAG, "Audio capture reset error: ${err.message}")
+                }
+            }
+        }
+        synchronized(audioResetLock) {
+            pendingAudioResetJob = job
+        }
+    }
+
     /**
      * Starts `AudioPlaybackCapture` (`48000 Hz`, Stereo, 16-bit PCM -> 4096B `MSG_MEDIA_DATA 0x00030006`)
      * when USB AOA is connected, `MediaProjection` is granted, and `RECORD_AUDIO` permission is granted.
-     * Falls back gracefully to `MSG_MEDIA_INIT (0x00030001)` if permission/projection is pending.
+     * Falls back gracefully to `MSG_MEDIA_INIT (0x00030001)` if permission/projection is pending or capture init fails.
      */
     private suspend fun startAudioCaptureIfReady(reason: String) {
-        if (usbTransport.state.value !is UsbTransportState.Connected) return
+        val resetJob = synchronized(audioResetLock) { pendingAudioResetJob }
+        runCatching { resetJob?.join() }
         if (!::audioCaptureManager.isInitialized) return
-        val hasAudioPerm = audioCaptureManager.refreshPermissionState()
-        val mp = projectionManager.getOrCreateMediaProjectionForAudio()
-        if (mp != null && hasAudioPerm) {
-            val started = audioCaptureManager.startCapture(mp)
-            if (started) {
-                hasSentAudioInitInSession = true
-                Log.i(TAG, "AudioPlaybackCapture started on 0x0003 ($reason)")
+        audioLifecycleMutex.withLock {
+            if (usbTransport.state.value !is UsbTransportState.Connected) return@withLock
+            val hasAudioPerm = audioCaptureManager.refreshPermissionState()
+            val mp = projectionManager.getOrCreateMediaProjectionForAudio()
+            if (mp != null && hasAudioPerm) {
+                val started = audioCaptureManager.startCapture(mp)
+                if (started) {
+                    hasSentAudioInitInSession = true
+                    Log.i(TAG, "AudioPlaybackCapture started on 0x0003 ($reason)")
+                } else if (!hasSentAudioInitInSession) {
+                    sendAudioMultiplexerInitPackets()
+                }
+            } else if (!hasSentAudioInitInSession) {
+                sendAudioMultiplexerInitPackets()
             }
-        } else if (!hasSentAudioInitInSession) {
-            sendAudioMultiplexerInitPackets()
         }
     }
 
@@ -1290,11 +1343,15 @@ class BridgeForegroundService : Service() {
             },
             onMediaProjectionStopped = {
                 serviceScope.launch {
-                    if (::audioCaptureManager.isInitialized) {
-                        audioCaptureManager.stopCapture(
-                            sendMediaStop = usbTransport.state.value is UsbTransportState.Connected
-                        )
-                        audioCaptureManager.restorePhoneSpeakerVolume()
+                    audioLifecycleMutex.withLock {
+                        if (::audioCaptureManager.isInitialized) {
+                            runCatching {
+                                audioCaptureManager.stopCapture(
+                                    sendMediaStop = usbTransport.state.value is UsbTransportState.Connected
+                                )
+                                audioCaptureManager.restorePhoneSpeakerVolume()
+                            }
+                        }
                     }
                 }
             },
@@ -1405,7 +1462,14 @@ class BridgeForegroundService : Service() {
                 }
                 sent
             },
-            externalScope = serviceScope
+            externalScope = serviceScope,
+            onMediaProjectionInvalidated = { deadProjection ->
+                serviceScope.launch {
+                    if (::projectionManager.isInitialized) {
+                        projectionManager.invalidateMediaProjectionIfUnusable(deadProjection)
+                    }
+                }
+            }
         )
         audioCaptureManager.setMutePhoneSpeakerEnabled(initialRuntime.mutePhoneSpeakerDuringUsbAudio)
         registerUsbStateReceiverIfNeeded()
@@ -1435,12 +1499,18 @@ class BridgeForegroundService : Service() {
         serviceScope.launch {
             var lastProjRunning: Boolean? = null
             projectionManager.stats.collect { projStats ->
-                BridgeTelemetryBus.updateState { current ->
-                    current.copy(projectionStats = projStats)
-                }
-                if (lastProjRunning != projStats.isRunning) {
-                    lastProjRunning = projStats.isRunning
-                    syncScreenKeepAliveState(force = true)
+                try {
+                    BridgeTelemetryBus.updateState { current ->
+                        current.copy(projectionStats = projStats)
+                    }
+                    if (lastProjRunning != projStats.isRunning) {
+                        lastProjRunning = projStats.isRunning
+                        syncScreenKeepAliveState(force = true)
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Projection stats collector error: ${t.message}")
                 }
             }
         }
@@ -1450,11 +1520,17 @@ class BridgeForegroundService : Service() {
             serviceScope.launch {
                 var wasUserServiceBound = false
                 CarLifeShizukuManager.status.collect { shizukuState ->
-                    if (shizukuState.isUserServiceBound && !wasUserServiceBound) {
-                        wasUserServiceBound = true
-                        syncScreenKeepAliveState(force = true)
-                    } else if (!shizukuState.isUserServiceBound) {
-                        wasUserServiceBound = false
+                    try {
+                        if (shizukuState.isUserServiceBound && !wasUserServiceBound) {
+                            wasUserServiceBound = true
+                            syncScreenKeepAliveState(force = true)
+                        } else if (!shizukuState.isUserServiceBound) {
+                            wasUserServiceBound = false
+                        }
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "Shizuku status collector error: ${t.message}")
                     }
                 }
             }
@@ -1463,8 +1539,14 @@ class BridgeForegroundService : Service() {
         // Observe Screen Keep-Alive & OLED Dimming state
         serviceScope.launch {
             screenKeepAliveManager.state.collect { keepAliveState ->
-                BridgeTelemetryBus.updateState { current ->
-                    current.copy(screenKeepAliveState = keepAliveState)
+                try {
+                    BridgeTelemetryBus.updateState { current ->
+                        current.copy(screenKeepAliveState = keepAliveState)
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    Log.w(TAG, "KeepAlive stats collector error: ${t.message}")
                 }
             }
         }
@@ -1483,9 +1565,15 @@ class BridgeForegroundService : Service() {
                     MediaPlayerController.isYouTubePlayingFallback(mediaState, a11yServiceEnabled = false)
                 }
             }.collect { ytActive ->
-                if (lastSyncedYouTubeActive != ytActive) {
-                    lastSyncedYouTubeActive = ytActive
-                    screenKeepAliveManager.setYouTubeActive(ytActive)
+                try {
+                    if (lastSyncedYouTubeActive != ytActive) {
+                        lastSyncedYouTubeActive = ytActive
+                        screenKeepAliveManager.setYouTubeActive(ytActive)
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    Log.w(TAG, "YouTube rotation collector error: ${t.message}")
                 }
             }
         }
@@ -1493,8 +1581,14 @@ class BridgeForegroundService : Service() {
         // Observe Audio Capture stats (Channel 0x0003)
         serviceScope.launch {
             audioCaptureManager.stats.collect { audioStats ->
-                BridgeTelemetryBus.updateState { current ->
-                    current.copy(audioCaptureStats = audioStats)
+                try {
+                    BridgeTelemetryBus.updateState { current ->
+                        current.copy(audioCaptureStats = audioStats)
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Audio stats collector error: ${t.message}")
                 }
             }
         }
@@ -1502,8 +1596,14 @@ class BridgeForegroundService : Service() {
         // Observe Control Channel State Machine
         serviceScope.launch {
             controlStateMachine.sessionState.collect { session ->
-                BridgeTelemetryBus.updateState { current ->
-                    current.copy(controlSession = session)
+                try {
+                    BridgeTelemetryBus.updateState { current ->
+                        current.copy(controlSession = session)
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Control session collector error: ${t.message}")
                 }
             }
         }
@@ -1511,96 +1611,102 @@ class BridgeForegroundService : Service() {
         // Observe USB transport state changes
         serviceScope.launch {
             usbTransport.state.collect { newState ->
-                if (newState !is UsbTransportState.Connected &&
-                    usbTransport.state.value is UsbTransportState.Connected
-                ) {
-                    // Ignore lagged pre-connect emissions once a newer Connected session is active.
-                    return@collect
-                }
-                when (newState) {
-                    is UsbTransportState.Connected -> {
-                        usbReconnectWatcherJob?.cancel()
-                        usbReconnectWatcherJob = null
-                        lastPermissionRequestedAccessoryKey = null
-                        val isNewSession = ensureSessionStateSyncedLocked(newState.connectedAtEpochMs)
-                        if (isNewSession) {
-                            serviceScope.launch {
-                                audioCaptureManager.stopCapture(sendMediaStop = false)
-                                audioCaptureManager.restorePhoneSpeakerVolume()
+                try {
+                    if (newState !is UsbTransportState.Connected &&
+                        usbTransport.state.value is UsbTransportState.Connected
+                    ) {
+                        // Ignore lagged pre-connect emissions once a newer Connected session is active.
+                        return@collect
+                    }
+                    when (newState) {
+                        is UsbTransportState.Connected -> {
+                            usbReconnectWatcherJob?.cancel()
+                            usbReconnectWatcherJob = null
+                            lastPermissionRequestedAccessoryKey = null
+                            val isNewSession = ensureSessionStateSyncedLocked(newState.connectedAtEpochMs)
+                            if (isNewSession) {
+                                scheduleAudioCaptureReset(expectedSessionEpochMs = newState.connectedAtEpochMs)
+                            }
+                            val alreadyHandshakedThisSession = !isNewSession &&
+                                (isVideoChannelReadyForStreaming || hasSentMdInfoInSession || hasSentEncoderInitDoneInSession)
+                            BridgeTelemetryBus.updateState { current ->
+                                current.copy(
+                                    transportState = newState,
+                                    isVideoChannelReadyForStreaming = if (alreadyHandshakedThisSession) {
+                                        isVideoChannelReadyForStreaming
+                                    } else {
+                                        false
+                                    },
+                                    rxBytes = usbTransport.rxBytes,
+                                    txBytes = usbTransport.txBytes,
+                                    rxFrames = usbTransport.rxFrames,
+                                    txFrames = usbTransport.txFrames,
+                                    lastProtocolEvent = if (alreadyHandshakedThisSession) {
+                                        current.lastProtocolEvent
+                                    } else {
+                                        "AOA Connected: ${newState.accessory.manufacturer} ${newState.accessory.model} (fd=${newState.fdNumber}) — Awaiting 0x00018001"
+                                    }
+                                )
                             }
                         }
-                        val alreadyHandshakedThisSession = !isNewSession &&
-                            (isVideoChannelReadyForStreaming || hasSentMdInfoInSession || hasSentEncoderInitDoneInSession)
-                        BridgeTelemetryBus.updateState { current ->
-                            current.copy(
-                                transportState = newState,
-                                isVideoChannelReadyForStreaming = if (alreadyHandshakedThisSession) {
-                                    isVideoChannelReadyForStreaming
-                                } else {
-                                    false
-                                },
-                                rxBytes = usbTransport.rxBytes,
-                                txBytes = usbTransport.txBytes,
-                                rxFrames = usbTransport.rxFrames,
-                                txFrames = usbTransport.txFrames,
-                                lastProtocolEvent = if (alreadyHandshakedThisSession) {
-                                    current.lastProtocolEvent
-                                } else {
-                                    "AOA Connected: ${newState.accessory.manufacturer} ${newState.accessory.model} (fd=${newState.fdNumber}) — Awaiting 0x00018001"
-                                }
-                            )
-                        }
-                    }
 
-                    is UsbTransportState.Connecting,
-                    is UsbTransportState.WaitingForPermission,
-                    is UsbTransportState.Error,
-                    UsbTransportState.Disconnected -> {
-                        val didReset = ensureSessionStateSyncedLocked(-1L)
-                        if (didReset || (::audioCaptureManager.isInitialized && audioCaptureManager.isCapturing)) {
-                            serviceScope.launch {
-                                audioCaptureManager.stopCapture(sendMediaStop = false)
-                                audioCaptureManager.restorePhoneSpeakerVolume()
+                        is UsbTransportState.Connecting,
+                        is UsbTransportState.WaitingForPermission,
+                        is UsbTransportState.Error,
+                        UsbTransportState.Disconnected -> {
+                            val didReset = ensureSessionStateSyncedLocked(-1L)
+                            if (didReset || (::audioCaptureManager.isInitialized && audioCaptureManager.isCapturing)) {
+                                scheduleAudioCaptureReset(expectedSessionEpochMs = -1L)
+                            }
+                            BridgeTelemetryBus.updateState { current ->
+                                current.copy(
+                                    transportState = newState,
+                                    isVideoChannelReadyForStreaming = false,
+                                    rxBytes = usbTransport.rxBytes,
+                                    txBytes = usbTransport.txBytes,
+                                    rxFrames = usbTransport.rxFrames,
+                                    txFrames = usbTransport.txFrames,
+                                    lastProtocolEvent = when (newState) {
+                                        is UsbTransportState.Connecting ->
+                                            "Opening Direct-IO FileChannel for ${newState.accessory.manufacturer} ${newState.accessory.model}..."
+                                        is UsbTransportState.WaitingForPermission ->
+                                            "Waiting for USB AOA permission: ${newState.accessory.manufacturer} ${newState.accessory.model}"
+                                        is UsbTransportState.Error ->
+                                            "AOA Status: ${newState.reason}"
+                                        UsbTransportState.Disconnected ->
+                                            "USB AOA Disconnected (0x0002 Video Gate Locked)"
+                                        is UsbTransportState.Connected -> current.lastProtocolEvent
+                                    }
+                                )
+                            }
+                            if ((newState is UsbTransportState.Disconnected ||
+                                    (newState is UsbTransportState.Error && newState.recoverable)) &&
+                                !isManualStopRequested
+                            ) {
+                                startUsbReconnectWatcherIfNeeded()
                             }
                         }
-                        BridgeTelemetryBus.updateState { current ->
-                            current.copy(
-                                transportState = newState,
-                                isVideoChannelReadyForStreaming = false,
-                                rxBytes = usbTransport.rxBytes,
-                                txBytes = usbTransport.txBytes,
-                                rxFrames = usbTransport.rxFrames,
-                                txFrames = usbTransport.txFrames,
-                                lastProtocolEvent = when (newState) {
-                                    is UsbTransportState.Connecting ->
-                                        "Opening Direct-IO FileChannel for ${newState.accessory.manufacturer} ${newState.accessory.model}..."
-                                    is UsbTransportState.WaitingForPermission ->
-                                        "Waiting for USB AOA permission: ${newState.accessory.manufacturer} ${newState.accessory.model}"
-                                    is UsbTransportState.Error ->
-                                        "AOA Status: ${newState.reason}"
-                                    UsbTransportState.Disconnected ->
-                                        "USB AOA Disconnected (0x0002 Video Gate Locked)"
-                                    is UsbTransportState.Connected -> current.lastProtocolEvent
-                                }
-                            )
-                        }
-                        if ((newState is UsbTransportState.Disconnected ||
-                                (newState is UsbTransportState.Error && newState.recoverable)) &&
-                            !isManualStopRequested
-                        ) {
-                            startUsbReconnectWatcherIfNeeded()
-                        }
                     }
+                    updateForegroundNotification(newState)
+                    syncScreenKeepAliveState(usbConnectedOverride = newState is UsbTransportState.Connected)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    Log.w(TAG, "USB transport state collector error: ${t.message}", t)
                 }
-                updateForegroundNotification(newState)
-                syncScreenKeepAliveState(usbConnectedOverride = newState is UsbTransportState.Connected)
             }
         }
 
         // Demultiplex incoming CarLife frames from Jetta VS7 Head Unit
         serviceScope.launch {
             usbTransport.incomingFrames.collect { frame ->
-                handleIncomingCarLifeFrame(frame)
+                try {
+                    handleIncomingCarLifeFrame(frame)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Incoming frame handling error: ${t.message}", t)
+                }
             }
         }
 
@@ -1609,15 +1715,21 @@ class BridgeForegroundService : Service() {
         serviceScope.launch {
             while (isActive) {
                 kotlinx.coroutines.delay(50L)
-                if (usbTransport.state.value is UsbTransportState.Connected &&
-                    isVideoChannelReadyForStreaming &&
-                    CarLifeFrameCodec.useNestedVideoMsgHeader
-                ) {
-                    val now = SystemClock.elapsedRealtime()
-                    if (lastVideoTxElapsedMs == 0L || (now - lastVideoTxElapsedMs) >= 200L) {
-                        val tsMs = SystemClock.uptimeMillis() and 0x7FFF_FFFFL
-                        sendVideoHeartbeatIfStillIdleDirect(timestampMs = tsMs)
+                try {
+                    if (usbTransport.state.value is UsbTransportState.Connected &&
+                        isVideoChannelReadyForStreaming &&
+                        CarLifeFrameCodec.useNestedVideoMsgHeader
+                    ) {
+                        val now = SystemClock.elapsedRealtime()
+                        if (lastVideoTxElapsedMs == 0L || (now - lastVideoTxElapsedMs) >= 200L) {
+                            val tsMs = SystemClock.uptimeMillis() and 0x7FFF_FFFFL
+                            sendVideoHeartbeatIfStillIdleDirect(timestampMs = tsMs)
+                        }
                     }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Video heartbeat loop error: ${t.message}")
                 }
             }
         }
@@ -2176,17 +2288,28 @@ class BridgeForegroundService : Service() {
                     screenKeepAliveManager.stop()
                 }
                 serviceScope.launch {
-                    runCatching { CarLifeShizukuManager.setNoCutoutOverlayEnabled(false) }
-                    runCatching { CarLifeShizukuManager.setMirrorDensityOverrideEnabled(false) }
-                    audioCaptureManager.stopCapture(
-                        sendMediaStop = usbTransport.state.value is UsbTransportState.Connected
-                    )
-                    audioCaptureManager.restorePhoneSpeakerVolume()
-                    projectionManager.stopProjection()
-                    usbTransport.closeSession("Stopped by user")
-                    releaseWakeLock()
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                    stopSelf()
+                    try {
+                        runCatching { CarLifeShizukuManager.setNoCutoutOverlayEnabled(false) }
+                        runCatching { CarLifeShizukuManager.setMirrorDensityOverrideEnabled(false) }
+                        audioLifecycleMutex.withLock {
+                            runCatching {
+                                audioCaptureManager.stopCapture(
+                                    sendMediaStop = usbTransport.state.value is UsbTransportState.Connected
+                                )
+                                audioCaptureManager.restorePhoneSpeakerVolume()
+                            }
+                        }
+                        runCatching { projectionManager.stopProjection() }
+                        runCatching { usbTransport.closeSession("Stopped by user") }
+                        releaseWakeLock()
+                        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+                        stopSelf()
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "ACTION_DISCONNECT_STOP cleanup error: ${t.message}")
+                        stopSelf()
+                    }
                 }
             }
         }
@@ -2273,6 +2396,7 @@ class BridgeForegroundService : Service() {
                     if (::audioCaptureManager.isInitialized) {
                         audioCaptureManager.stopCapture(sendMediaStop = wasConnected)
                         audioCaptureManager.restorePhoneSpeakerVolume()
+                        audioCaptureManager.shutdown()
                     }
                     if (::projectionManager.isInitialized) {
                         projectionManager.stopProjection()
@@ -2304,18 +2428,21 @@ class BridgeForegroundService : Service() {
     internal val usbTransportForTest: UsbAccessoryTransport
         get() = usbTransport
 
+    internal val audioCaptureManagerForTest: CarLifeAudioCaptureManager
+        get() = audioCaptureManager
+
     internal suspend fun handleIncomingCarLifeFrameForTest(frame: CarLifeFrame) =
         handleIncomingCarLifeFrame(frame)
+
+    internal suspend fun startAudioCaptureIfReadyForTest(reason: String) =
+        startAudioCaptureIfReady(reason)
 
     internal fun startReconnectWatcherForTest() = startUsbReconnectWatcherIfNeeded()
 
     private suspend fun handleIncomingCarLifeFrame(frame: CarLifeFrame) {
         val currentUsb = usbTransport.state.value as? UsbTransportState.Connected
         if (currentUsb != null && ensureSessionStateSyncedLocked(currentUsb.connectedAtEpochMs)) {
-            serviceScope.launch {
-                audioCaptureManager.stopCapture(sendMediaStop = false)
-                audioCaptureManager.restorePhoneSpeakerVolume()
-            }
+            scheduleAudioCaptureReset(expectedSessionEpochMs = currentUsb.connectedAtEpochMs)
         }
         when (frame.channel) {
             CarLifeChannel.CONTROL -> {
@@ -2543,8 +2670,10 @@ class BridgeForegroundService : Service() {
                 val ctrlSession = controlStateMachine.sessionState.value
                 val encWidth = projStats.width.coerceAtLeast(1)
                 val encHeight = projStats.height.coerceAtLeast(1)
-                val touchBaseW = if (ctrlSession.huRequestedWidth > 0) ctrlSession.huRequestedWidth else encWidth
-                val touchBaseH = if (ctrlSession.huRequestedHeight > 0) ctrlSession.huRequestedHeight else encHeight
+                val hasValidHuTouchBounds =
+                    ctrlSession.huRequestedWidth >= 320 && ctrlSession.huRequestedHeight >= 200
+                val touchBaseW = if (hasValidHuTouchBounds) ctrlSession.huRequestedWidth else encWidth
+                val touchBaseH = if (hasValidHuTouchBounds) ctrlSession.huRequestedHeight else encHeight
                 val decodedEvent = CarLifeTouchDecoder.decodeTouchChannelFrame(
                     frame = frame,
                     targetWidth = encWidth,

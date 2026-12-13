@@ -59,6 +59,13 @@ class FakeReconnectUsbManagerShadow : ShadowUsbManager() {
             nullOpenRemaining--
             return null
         }
+        if (brokenPfdRemaining > 0) {
+            brokenPfdRemaining--
+            val pipe = ParcelFileDescriptor.createPipe()
+            pipe[0].close()
+            pipe[1].close()
+            return pipe[0]
+        }
         val fifoDir = Files.createTempDirectory("carlife-usb-test-").toFile()
         val fifoFile = File(fifoDir, "usb_accessory")
         ProcessBuilder("mkfifo", fifoFile.absolutePath).start().waitFor()
@@ -73,6 +80,7 @@ class FakeReconnectUsbManagerShadow : ShadowUsbManager() {
         var accessories: List<UsbAccessory> = emptyList()
         var hasPerm: Boolean = true
         var nullOpenRemaining: Int = 0
+        var brokenPfdRemaining: Int = 0
         var openAttempts: Int = 0
         val openedPfds = mutableListOf<ParcelFileDescriptor>()
         val openedFifos = mutableListOf<File>()
@@ -82,6 +90,7 @@ class FakeReconnectUsbManagerShadow : ShadowUsbManager() {
             accessories = emptyList()
             hasPerm = true
             nullOpenRemaining = 0
+            brokenPfdRemaining = 0
             openAttempts = 0
             openedPfds.forEach { runCatching { it.close() } }
             openedFifos.forEach { runCatching { it.delete() } }
@@ -279,6 +288,119 @@ class UsbReconnectRobolectricTest {
         assertEquals(BridgeForegroundService.ACTION_ATTACH_ACCESSORY, startedIntent?.action)
 
         activityController.pause().destroy()
+    }
+
+    @Test
+    fun `usbAccessoryTransport handles closed ParcelFileDescriptor without crashing and emits recoverable Error`(): Unit = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val accessory = createFakeCarLifeAccessory()
+        FakeReconnectUsbManagerShadow.accessories = listOf(accessory)
+        FakeReconnectUsbManagerShadow.brokenPfdRemaining = 1
+
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val transport = UsbAccessoryTransport(
+            context = context,
+            ioDispatcher = Dispatchers.IO,
+            externalScope = scope,
+            openRetryDelaysMs = longArrayOf(0L)
+        )
+
+        val connected = transport.connect(accessory)
+        assertFalse("Broken PFD must fail cleanly without crashing", connected)
+        val state = transport.state.value
+        assertTrue("Expected recoverable Error state on closed PFD, got $state", state is UsbTransportState.Error && state.recoverable)
+
+        transport.shutdown()
+        scope.cancel()
+    }
+
+    @Test
+    fun `bridgeService resets 0x0006 touch sequence and serializes 0x0003 audio across disconnect and session 2 replug`(): Unit = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val accessory = createFakeCarLifeAccessory()
+        FakeReconnectUsbManagerShadow.accessories = listOf(accessory)
+
+        val controller = Robolectric.buildService(BridgeForegroundService::class.java).create()
+        val service = controller.get()
+        val transport = service.usbTransportForTest
+        val projectionManager = service.projectionManager
+
+        fun buildTouchActionFrame(action: Int, x: Int, y: Int): CarLifeFrame {
+            val baos = java.io.ByteArrayOutputStream()
+            fun writeField(num: Int, v0: Int) {
+                baos.write((num shl 3) or 0)
+                var v = v0
+                while ((v and 0x7F.inv()) != 0) {
+                    baos.write((v and 0x7F) or 0x80)
+                    v = v ushr 7
+                }
+                baos.write(v and 0x7F)
+            }
+            writeField(1, action)
+            writeField(2, x)
+            writeField(3, y)
+            return CarLifeFrameCodec.createCommandFrame(
+                channel = CarLifeChannel.TOUCH,
+                serviceType = CarLifeMsgType.MSG_TOUCH_ACTION,
+                commandBody = baos.toByteArray()
+            )
+        }
+
+        try {
+            projectionManager.appMode = com.example.core.projection.AppMode.MIRRORING
+            projectionManager.videoSourceMode = com.example.core.projection.VideoSourceMode.SCREEN_MIRRORING
+
+            // Session 1 connect + unfinished touch gesture (ACTION_DOWN without ACTION_UP)
+            assertTrue(transport.connect(accessory))
+            val huVersionFrame = CarLifeFrameCodec.createCommandFrame(
+                serviceType = CarLifeMsgType.MSG_CMD_HU_PROTOCOL_VERSION,
+                commandBody = byteArrayOf(0x08, 0x01, 0x10, 0x00)
+            )
+            service.handleIncomingCarLifeFrameForTest(huVersionFrame)
+            val downFrame = com.example.protocol.carlife.CarLifeTouchDecoder.createTouchActionFrame(
+                action = 0,
+                x = 640,
+                y = 360,
+                huWidth = 1280,
+                huHeight = 720
+            )
+            service.handleIncomingCarLifeFrameForTest(downFrame)
+            assertTrue(
+                "Session 1 DOWN must mark touch sequence active",
+                projectionManager.isMirrorTouchSequenceActive
+            )
+
+            val touchesBeforeUnplug = projectionManager.stats.value.injectedTouches
+
+            // Unplug cable cleanly -> must not crash and must reset touch sequence before session 2
+            transport.closeSession("Cable unplugged mid-touch", expectedSessionId = transport.currentSessionId)
+            delay(120L)
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            assertFalse("Disconnect must reset mid-gesture touch sequence", projectionManager.isMirrorTouchSequenceActive)
+
+            // Replug Session 2 immediately and run audio + touch path
+            assertTrue(transport.connect(accessory))
+            service.handleIncomingCarLifeFrameForTest(huVersionFrame)
+            service.startAudioCaptureIfReadyForTest("Session 2 Audio Replug Audit")
+            delay(100L)
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+            assertTrue(
+                "Audio init 0x00030001 must succeed cleanly on Session 2 replug",
+                service.audioCaptureManagerForTest.stats.value.sentInitPackets >= 1L
+            )
+
+            service.handleIncomingCarLifeFrameForTest(buildTouchActionFrame(action = 0, x = 640, y = 360))
+            assertTrue("Session 2 DOWN must mark touch sequence active", projectionManager.isMirrorTouchSequenceActive)
+            service.handleIncomingCarLifeFrameForTest(buildTouchActionFrame(action = 1, x = 640, y = 360))
+            assertFalse("Session 2 UP must complete touch sequence cleanly", projectionManager.isMirrorTouchSequenceActive)
+            assertTrue(
+                "Session 2 must inject both DOWN and UP",
+                projectionManager.stats.value.injectedTouches >= touchesBeforeUnplug + 2L
+            )
+        } finally {
+            controller.destroy()
+        }
     }
 
     private fun createFakeCarLifeAccessory(): UsbAccessory {

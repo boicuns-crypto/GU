@@ -199,18 +199,22 @@ class MainActivity : ComponentActivity() {
 
     private val usbDetachReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action == UsbManager.ACTION_USB_ACCESSORY_DETACHED) {
-                val usbMgr = context.getSystemService(Context.USB_SERVICE) as? UsbManager
-                val hasAccessoryListed = runCatching { usbMgr?.accessoryList?.isNotEmpty() == true }
-                    .getOrDefault(false)
-                val isBusConnected = BridgeTelemetryBus.runtimeState.value.transportState is UsbTransportState.Connected
-                if (hasAccessoryListed && isBusConnected) {
-                    return
+            runCatching {
+                if (intent.action == UsbManager.ACTION_USB_ACCESSORY_DETACHED) {
+                    val usbMgr = context.getSystemService(Context.USB_SERVICE) as? UsbManager
+                    val hasAccessoryListed = runCatching { usbMgr?.accessoryList?.isNotEmpty() == true }
+                        .getOrDefault(false)
+                    val isBusConnected = BridgeTelemetryBus.runtimeState.value.transportState is UsbTransportState.Connected
+                    if (hasAccessoryListed && isBusConnected) {
+                        return
+                    }
+                    cancelPendingAutoStartBroadcast()
+                    restoreDefaultWindowCutoutAndBars()
+                    CarLifeShizukuManager.setNoCutoutOverlayEnabledAsync(false)
+                    CarLifeShizukuManager.setMirrorDensityOverrideEnabledAsync(false)
                 }
-                cancelPendingAutoStartBroadcast()
-                restoreDefaultWindowCutoutAndBars()
-                CarLifeShizukuManager.setNoCutoutOverlayEnabledAsync(false)
-                CarLifeShizukuManager.setMirrorDensityOverrideEnabledAsync(false)
+            }.onFailure { err ->
+                android.util.Log.w("MainActivity", "usbDetachReceiver error: ${err.message}")
             }
         }
     }
@@ -546,6 +550,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun restoreDefaultWindowCutoutAndBars() {
+        if (isFinishing || isDestroyed) return
         runCatching {
             applyNoNotchCutoutMode()
             WindowCompat.setDecorFitsSystemWindows(window, false)

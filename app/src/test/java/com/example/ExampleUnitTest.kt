@@ -1249,7 +1249,54 @@ class ExampleUnitTest {
         assertEquals(VideoSourceMode.SCREEN_MIRRORING, BridgeTelemetryBus.runtimeState.value.videoSourceMode)
         assertEquals(AppLaunchMode.SCREEN_MIRRORING, BridgeTelemetryBus.runtimeState.value.appLaunchMode)
     }
+
+    @Test
+    fun touchActionCancelAndUnknownCodesDecodeSafelyToCancel() {
+        fun encodeTouchAction(action: Int, x: Int, y: Int): ByteArray {
+            val baos = java.io.ByteArrayOutputStream()
+            fun writeVarintField(fieldNum: Int, value: Int) {
+                baos.write((fieldNum shl 3) or 0)
+                var v = value
+                while ((v and 0x7F.inv()) != 0) {
+                    baos.write((v and 0x7F) or 0x80)
+                    v = v ushr 7
+                }
+                baos.write(v and 0x7F)
+            }
+            writeVarintField(1, action)
+            writeVarintField(2, x)
+            writeVarintField(3, y)
+            return baos.toByteArray()
+        }
+
+        val cancelFrame = CarLifeFrameCodec.createCommandFrame(
+            channel = CarLifeChannel.TOUCH,
+            serviceType = CarLifeMsgType.MSG_TOUCH_ACTION,
+            commandBody = encodeTouchAction(action = 3, x = 640, y = 360)
+        )
+        val decodedCancel = CarLifeTouchDecoder.decodeTouchChannelFrame(cancelFrame)
+            as com.example.protocol.carlife.CarLifeInputEvent.Touch
+        assertEquals(
+            com.example.protocol.carlife.CarLifeTouchEventType.CANCEL,
+            decodedCancel.type
+        )
+        assertEquals(android.view.MotionEvent.ACTION_CANCEL, decodedCancel.type.androidMotionAction)
+
+        val unknownFrame = CarLifeFrameCodec.createCommandFrame(
+            channel = CarLifeChannel.TOUCH,
+            serviceType = CarLifeMsgType.MSG_TOUCH_ACTION,
+            commandBody = encodeTouchAction(action = 99, x = 300, y = 200)
+        )
+        val decodedUnknown = CarLifeTouchDecoder.decodeTouchChannelFrame(unknownFrame)
+            as com.example.protocol.carlife.CarLifeInputEvent.Touch
+        assertEquals(
+            com.example.protocol.carlife.CarLifeTouchEventType.CANCEL,
+            decodedUnknown.type
+        )
+        assertEquals(android.view.MotionEvent.ACTION_CANCEL, decodedUnknown.type.androidMotionAction)
+    }
 }
+
 
 
 

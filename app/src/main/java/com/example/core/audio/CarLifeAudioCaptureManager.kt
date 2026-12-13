@@ -20,6 +20,7 @@ import com.example.protocol.carlife.CarlifeMusicInitProto
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -36,6 +37,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Live telemetry for USB AOA Channel `0x0003` (`AudioPlaybackCapture` -> PCM 48kHz Stereo 16-bit).
@@ -107,7 +109,14 @@ object AudioCapturePreferences {
 class CarLifeAudioCaptureManager(
     context: Context,
     private val onSendAudioFrame: suspend (frame: CarLifeFrame, isControlMsg: Boolean) -> Boolean,
-    private val externalScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val externalScope: CoroutineScope = CoroutineScope(
+        SupervisorJob() +
+            Dispatchers.IO +
+            CoroutineExceptionHandler { _, t ->
+                Log.w(TAG, "Audio capture scope error: ${t.message}")
+            }
+    ),
+    private val onMediaProjectionInvalidated: (MediaProjection) -> Unit = {}
 ) {
     private val appContext = context.applicationContext
     private val audioManager: AudioManager? =
@@ -305,8 +314,6 @@ class CarLifeAudioCaptureManager(
         // Clean up any stale instance before recreating
         stopCaptureLocked(sendMediaStop = false)
 
-        val initSent = sendMediaInitPacket()
-
         val captureConfig = try {
             AudioPlaybackCaptureConfiguration.Builder(mediaProjection)
                 .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
@@ -316,6 +323,9 @@ class CarLifeAudioCaptureManager(
                 .build()
         } catch (t: Throwable) {
             Log.e(TAG, "Failed to build AudioPlaybackCaptureConfiguration: ${t.message}", t)
+            if (t is IllegalStateException || t is SecurityException) {
+                runCatching { onMediaProjectionInvalidated(mediaProjection) }
+            }
             _stats.update {
                 it.copy(
                     isCapturing = false,
@@ -347,6 +357,9 @@ class CarLifeAudioCaptureManager(
                 .build()
         } catch (t: Throwable) {
             Log.e(TAG, "AudioRecord.Builder() failed: ${t.message}", t)
+            if (t is IllegalStateException || t is SecurityException) {
+                runCatching { onMediaProjectionInvalidated(mediaProjection) }
+            }
             _stats.update {
                 it.copy(
                     isCapturing = false,
@@ -375,6 +388,9 @@ class CarLifeAudioCaptureManager(
         } catch (t: Throwable) {
             Log.e(TAG, "AudioRecord.startRecording() failed: ${t.message}", t)
             runCatching { recorder.release() }
+            if (t is IllegalStateException || t is SecurityException) {
+                runCatching { onMediaProjectionInvalidated(mediaProjection) }
+            }
             _stats.update {
                 it.copy(
                     isCapturing = false,
@@ -385,6 +401,7 @@ class CarLifeAudioCaptureManager(
             return@withLock false
         }
 
+        val initSent = runCatching { sendMediaInitPacket() }.getOrDefault(false)
         audioRecord = recorder
         isCapturingFlag.set(true)
         mutePhoneSpeakerIfEnabled()
@@ -561,7 +578,9 @@ class CarLifeAudioCaptureManager(
             }
         }
         withContext(NonCancellable) {
-            runCatching { activeJob?.cancelAndJoin() }
+            withTimeoutOrNull(700L) {
+                runCatching { activeJob?.cancelAndJoin() }
+            }
         }
         runCatching { activeRecorder?.release() }
 
@@ -585,6 +604,11 @@ class CarLifeAudioCaptureManager(
                 }
             )
         }
+    }
+
+    fun shutdown() {
+        isCapturingFlag.set(false)
+        runCatching { audioCaptureDispatcher.close() }
     }
 
     companion object {

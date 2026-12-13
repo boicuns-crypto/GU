@@ -111,7 +111,13 @@ import com.example.ui.theme.vwColors
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import androidx.annotation.VisibleForTesting
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -373,6 +379,56 @@ object CarLifeLauncherRepository {
 
     @Volatile
     var virtualDisplayDimensionsProvider: (() -> Pair<Int, Int>)? = null
+
+    internal interface SamsungSplitEnvironment {
+        fun isActivityInMultiWindow(context: Context): Boolean
+        fun hasAccessibilityService(): Boolean
+        fun isSplitScreenActive(): Boolean
+        suspend fun awaitForegroundPackage(packageName: String, timeoutMs: Long): Boolean
+        fun performToggleSplitScreen(): Boolean
+        val primaryForegroundTimeoutMs: Long get() = 1_600L
+        val primarySettleDelayMs: Long get() = 220L
+        val splitEnterWaitPollCount: Int get() = 6
+        val splitEnterPollStepMs: Long get() = 75L
+        val splitSettleAfterEnterMs: Long get() = 160L
+        val alreadySplitDelayMs: Long get() = 280L
+        val singleToggleDelayMs: Long get() = 380L
+        val noA11ySecondLaunchDelayMs: Long get() = 320L
+    }
+
+    private val defaultSamsungSplitEnvironment = object : SamsungSplitEnvironment {
+        override fun isActivityInMultiWindow(context: Context): Boolean =
+            (context as? Activity)?.isInMultiWindowMode == true
+
+        override fun hasAccessibilityService(): Boolean =
+            CarLifeAccessibilityService.instance != null
+
+        override fun isSplitScreenActive(): Boolean =
+            CarLifeAccessibilityService.instance?.isSplitScreenActive() == true
+
+        override suspend fun awaitForegroundPackage(packageName: String, timeoutMs: Long): Boolean =
+            CarLifeAccessibilityService.instance?.awaitForegroundPackage(packageName, timeoutMs) == true
+
+        override fun performToggleSplitScreen(): Boolean =
+            CarLifeAccessibilityService.instance?.performToggleSplitScreenAction() == true
+    }
+
+    @VisibleForTesting
+    @Volatile
+    internal var samsungSplitEnv: SamsungSplitEnvironment = defaultSamsungSplitEnvironment
+
+    private val splitScope by lazy {
+        CoroutineScope(
+            SupervisorJob() +
+                Dispatchers.Main.immediate +
+                CoroutineExceptionHandler { _, err ->
+                    Log.w(TAG, "Samsung split-screen coroutine error: ${err.message}")
+                }
+        )
+    }
+
+    @Volatile
+    private var pendingSplitLaunchJob: Job? = null
 
     private fun computeShizukuContentBounds(): com.example.core.projection.LayoutRectPx {
         val (dispW, dispH) = virtualDisplayDimensionsProvider?.invoke()
@@ -802,10 +858,67 @@ object CarLifeLauncherRepository {
         )
     }
 
+    internal suspend fun executeDualAppSplitSequence(
+        context: Context,
+        primaryPackage: String,
+        primaryLabel: String,
+        secondIntent: Intent,
+        secondLabel: String,
+        alreadySplitInitially: Boolean,
+        env: SamsungSplitEnvironment = samsungSplitEnv
+    ): Boolean {
+        val foregroundReached = if (!alreadySplitInitially && env.hasAccessibilityService()) {
+            env.awaitForegroundPackage(primaryPackage, env.primaryForegroundTimeoutMs)
+        } else {
+            false
+        }
+        if (foregroundReached && env.primarySettleDelayMs > 0L) {
+            delay(env.primarySettleDelayMs)
+        }
+
+        val isSplitNow = alreadySplitInitially || env.isSplitScreenActive()
+        if (!isSplitNow) {
+            if (env.hasAccessibilityService()) {
+                val toggled = runCatching { env.performToggleSplitScreen() }.getOrDefault(false)
+                if (toggled) {
+                    repeat(env.splitEnterWaitPollCount.coerceAtLeast(1)) {
+                        if (env.isSplitScreenActive()) return@repeat
+                        delay(env.splitEnterPollStepMs)
+                    }
+                    if (env.splitSettleAfterEnterMs > 0L) {
+                        delay(env.splitSettleAfterEnterMs)
+                    }
+                } else if (env.alreadySplitDelayMs > 0L) {
+                    delay(env.alreadySplitDelayMs)
+                }
+            } else {
+                if (env.noA11ySecondLaunchDelayMs > 0L) {
+                    delay(env.noA11ySecondLaunchDelayMs)
+                }
+                _lastLaunchStatus.value =
+                    "Включите Спецвозможности JETTA Connect для авто-разделения 2 приложений ($primaryLabel + $secondLabel)"
+            }
+        } else if (env.alreadySplitDelayMs > 0L) {
+            delay(env.alreadySplitDelayMs)
+        }
+
+        return runCatching {
+            startOnDefaultDisplayWithoutOptions(context, secondIntent)
+            _lastLaunchStatus.value = "Samsung Split-Screen: $primaryLabel + $secondLabel"
+            true
+        }.onFailure { err ->
+            val msg = "Ошибка открытия 2-го окна ($secondLabel): ${err.message ?: err.javaClass.simpleName}"
+            Log.w(TAG, msg)
+            _lastLaunchStatus.value = msg
+        }.getOrDefault(false)
+    }
+
     /**
      * Launches [primaryApp] using standard Android / Samsung One UI Multi-Window Split-Screen:
-     * - If a companion [secondPackage] is selected (different from [primaryApp]), starts both apps
-     *   with `FLAG_ACTIVITY_NEW_TASK` + `FLAG_ACTIVITY_LAUNCH_ADJACENT`.
+     * - If a companion [secondPackage] is selected (different from [primaryApp]), starts [primaryApp]
+     *   in foreground, waits for its window, triggers Samsung Multi-Window Split-Screen via
+     *   [CarLifeAccessibilityService] (when not already in split-screen), and then launches
+     *   [secondPackage] with `FLAG_ACTIVITY_LAUNCH_ADJACENT`.
      * - Otherwise toggles standard system split screen via [CarLifeAccessibilityService] (when not
      *   already in multi-window) and launches [primaryApp] with `FLAG_ACTIVITY_LAUNCH_ADJACENT`.
      */
@@ -815,7 +928,7 @@ object CarLifeLauncherRepository {
         secondPackage: String = CarLifeUiLayoutPreferences.config.value.samsungSplitSecondPackage,
         secondLabel: String = CarLifeUiLayoutPreferences.config.value.samsungSplitSecondLabel
     ): Boolean {
-        val appCtx = resolveDefaultDisplayContext(context)
+        val env = samsungSplitEnv
         val companionPkg = secondPackage.trim()
         val hasSeparateCompanion = companionPkg.isNotBlank() &&
             !companionPkg.equals(primaryApp.packageName, ignoreCase = true)
@@ -834,14 +947,8 @@ object CarLifeLauncherRepository {
                 adjacent = true
             )
             if (primaryIntent != null && secondIntent != null) {
-                val startedBoth = runCatching {
-                    appCtx.startActivities(arrayOf(primaryIntent, secondIntent))
-                    true
-                }.getOrDefault(false)
-                if (startedBoth) {
-                    _lastLaunchStatus.value = "Samsung Split-Screen: ${primaryApp.label} + $resolvedSecondName"
-                    return true
-                }
+                pendingSplitLaunchJob?.cancel()
+                val alreadySplit = env.isActivityInMultiWindow(context) || env.isSplitScreenActive()
                 val primaryStarted = runCatching {
                     startOnDefaultDisplayWithoutOptions(context, primaryIntent)
                     true
@@ -849,10 +956,24 @@ object CarLifeLauncherRepository {
                     Log.w(TAG, "Samsung split primary launch failed for ${primaryApp.packageName}: ${err.message}")
                 }.getOrDefault(false)
                 if (primaryStarted) {
-                    Handler(Looper.getMainLooper()).postDelayed({
-                        runCatching { startOnDefaultDisplayWithoutOptions(context, secondIntent) }
-                    }, 240L)
                     _lastLaunchStatus.value = "Samsung Split-Screen: ${primaryApp.label} + $resolvedSecondName"
+                    pendingSplitLaunchJob = splitScope.launch {
+                        try {
+                            executeDualAppSplitSequence(
+                                context = context,
+                                primaryPackage = primaryApp.packageName,
+                                primaryLabel = primaryApp.label,
+                                secondIntent = secondIntent,
+                                secondLabel = resolvedSecondName,
+                                alreadySplitInitially = alreadySplit,
+                                env = env
+                            )
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (t: Throwable) {
+                            Log.w(TAG, "Dual-app split orchestration failed: ${t.message}")
+                        }
+                    }
                     return true
                 }
             }
@@ -865,12 +986,24 @@ object CarLifeLauncherRepository {
             adjacent = true
         ) ?: return false
 
-        val alreadySplit = (context as? Activity)?.isInMultiWindowMode == true
-        val svc = CarLifeAccessibilityService.instance
-        if (!alreadySplit && svc != null && runCatching { svc.performToggleSplitScreenAction() }.getOrDefault(false)) {
-            Handler(Looper.getMainLooper()).postDelayed({
-                runCatching { startOnDefaultDisplayWithoutOptions(context, adjacentIntent) }
-            }, 260L)
+        val alreadySplit = env.isActivityInMultiWindow(context) || env.isSplitScreenActive()
+        val toggled = if (!alreadySplit && env.hasAccessibilityService()) {
+            runCatching { env.performToggleSplitScreen() }.getOrDefault(false)
+        } else {
+            false
+        }
+        if (toggled) {
+            pendingSplitLaunchJob?.cancel()
+            pendingSplitLaunchJob = splitScope.launch {
+                try {
+                    delay(env.singleToggleDelayMs)
+                    runCatching { startOnDefaultDisplayWithoutOptions(context, adjacentIntent) }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Adjacent launch after toggle failed: ${t.message}")
+                }
+            }
             _lastLaunchStatus.value = "Samsung Split-Screen: ${primaryApp.label} (рядом с текущим окном)"
             return true
         }
@@ -906,21 +1039,38 @@ object CarLifeLauncherRepository {
                 secondLabel = secondLabel
             )
         }
-        val svc = CarLifeAccessibilityService.instance
-        val toggled = runCatching { svc?.performToggleSplitScreenAction() == true }.getOrDefault(false)
+        val env = samsungSplitEnv
+        val alreadySplit = env.isActivityInMultiWindow(context) || env.isSplitScreenActive()
+        val toggled = if (!alreadySplit && env.hasAccessibilityService()) {
+            runCatching { env.performToggleSplitScreen() }.getOrDefault(false)
+        } else {
+            false
+        }
         if (cleanSecond.isNotBlank()) {
             val secondIntent = buildSamsungSplitIntent(context, cleanSecond, adjacent = true)
             if (secondIntent != null) {
-                val delayMs = if (toggled) 260L else 0L
-                Handler(Looper.getMainLooper()).postDelayed({
-                    runCatching { startOnDefaultDisplayWithoutOptions(context, secondIntent) }
-                }, delayMs)
+                val delayMs = when {
+                    toggled -> env.singleToggleDelayMs
+                    alreadySplit -> 120L
+                    else -> 0L
+                }
+                pendingSplitLaunchJob?.cancel()
+                pendingSplitLaunchJob = splitScope.launch {
+                    try {
+                        if (delayMs > 0L) delay(delayMs)
+                        runCatching { startOnDefaultDisplayWithoutOptions(context, secondIntent) }
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "Cockpit+App2 split launch error: ${t.message}")
+                    }
+                }
                 val secondName = resolveAppDisplayName(context, cleanSecond, secondLabel)
                 _lastLaunchStatus.value = "Samsung Split-Screen: открыто окно $secondName"
                 return true
             }
         }
-        if (toggled) {
+        if (toggled || alreadySplit) {
             _lastLaunchStatus.value = "Стандартный режим разделения экрана Samsung активирован"
             return true
         }

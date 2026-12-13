@@ -94,6 +94,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -390,7 +391,13 @@ class CockpitProjectionManager(
     private val onEncodedVideoNal: (nalBytes: ByteArray, timestampMs: Long, isKeyFrame: Boolean) -> Unit,
     private val onVideoIdleHeartbeat: (timestampMs: Long) -> Unit = {},
     private val onMediaProjectionStopped: () -> Unit = {},
-    private val externalScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val externalScope: CoroutineScope = CoroutineScope(
+        SupervisorJob() +
+            Dispatchers.Default +
+            CoroutineExceptionHandler { _, t ->
+                Log.w(TAG, "Projection scope error: ${t.message}")
+            }
+    )
 ) {
     private val appContext = context.applicationContext
     private val displayManager = appContext.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
@@ -593,10 +600,7 @@ class CockpitProjectionManager(
         }
         CarLifeLauncherRepository.onFallbackToPhoneScreen = {
             if (_stats.value.usingMediaProjection && appMode == AppMode.MIRRORING) {
-                mainHandler.post {
-                    runCatching { cockpitPresentation?.dismiss() }
-                    cockpitPresentation = null
-                }
+                dismissPresentationSafely()
             }
         }
         CarLifeLauncherRepository.onShizukuAppLaunchedOnVirtualDisplay = {
@@ -742,10 +746,53 @@ class CockpitProjectionManager(
         appLaunchMode = mode
         CarLifeLauncherRepository.setAppLaunchMode(mode)
         if (mode == AppLaunchMode.SCREEN_MIRRORING && appMode == AppMode.MIRRORING) {
-            mainHandler.post {
-                runCatching { cockpitPresentation?.dismiss() }
-                cockpitPresentation = null
-            }
+            dismissPresentationSafely()
+        }
+    }
+
+    /**
+     * Resets any in-flight touch gesture tracking (`0x0006`) across USB disconnect/reconnect so a
+     * lost `ACTION_UP` from Session 1 never poisons Session 2 in Mirroring, Cockpit, or Shizuku mode.
+     */
+    fun resetTouchState() {
+        isMirrorTouchSequenceActive = false
+        lastKnownScreenSize = null
+        lastDownTime.set(0L)
+        lastCockpitMoveX = Float.NaN
+        lastCockpitMoveY = Float.NaN
+        lastShizukuMoveX = Float.NaN
+        lastShizukuMoveY = Float.NaN
+        shizukuTouchDownTarget = ShizukuTouchTarget.NONE
+        lastMirrorTouchStatsUpdateMs = 0L
+        CarLifeAccessibilityService.instance?.resetGestureState()
+    }
+
+    /**
+     * Invalidates a dead [MediaProjection] reference when `AudioPlaybackCapture` or `VirtualDisplay`
+     * creation throws `IllegalStateException`/`SecurityException` after system revocation.
+     */
+    suspend fun invalidateMediaProjectionIfUnusable(failedProjection: MediaProjection?) = projectionMutex.withLock {
+        val current = mediaProjection ?: return@withLock
+        if (failedProjection != null && failedProjection !== current) return@withLock
+        runCatching {
+            mediaProjectionCallback?.let { cb -> current.unregisterCallback(cb) }
+            current.stop()
+        }
+        mediaProjectionCallback = null
+        mediaProjection = null
+        val reason = "MediaProjection недействителен — требуется повторное разрешение «Весь экран»"
+        MediaProjectionTokenStore.setActiveProjection(
+            active = false,
+            detail = reason,
+            error = reason
+        )
+        runCatching { onMediaProjectionStopped() }
+        _stats.update {
+            it.copy(
+                usingMediaProjection = false,
+                mediaProjectionState = "Остановлена",
+                lastMediaProjectionError = reason
+            )
         }
     }
 
@@ -2531,15 +2578,23 @@ class CockpitProjectionManager(
                         shizukuTouchDownTarget = hitTarget
                         nowUptime
                     }
-                    MotionEvent.ACTION_MOVE,
+                    MotionEvent.ACTION_MOVE -> {
+                        val saved = lastDownTime.get()
+                        if (saved > 0L && (nowUptime - saved) <= 10_000L) {
+                            saved
+                        } else {
+                            lastDownTime.set(nowUptime)
+                            nowUptime
+                        }
+                    }
                     MotionEvent.ACTION_UP,
                     MotionEvent.ACTION_CANCEL -> {
-                        val saved = lastDownTime.get()
-                        if (saved > 0L) saved else nowUptime
+                        val saved = lastDownTime.getAndSet(0L)
+                        if (saved > 0L && (nowUptime - saved) <= 10_000L) saved else nowUptime
                     }
                     else -> {
                         val saved = lastDownTime.get()
-                        if (saved > 0L) saved else nowUptime
+                        if (saved > 0L && (nowUptime - saved) <= 10_000L) saved else nowUptime
                     }
                 }
                 val eventTime = maxOf(downTime, nowUptime)
@@ -2548,8 +2603,14 @@ class CockpitProjectionManager(
                 } else {
                     hitTarget
                 }
-                if (packet.androidAction == MotionEvent.ACTION_UP || packet.androidAction == MotionEvent.ACTION_CANCEL) {
+                if (packet.androidAction == MotionEvent.ACTION_UP ||
+                    packet.androidAction == MotionEvent.ACTION_CANCEL ||
+                    packet.synthesizeClickUp
+                ) {
                     shizukuTouchDownTarget = ShizukuTouchTarget.NONE
+                    if (packet.synthesizeClickUp) {
+                        lastDownTime.set(0L)
+                    }
                 }
 
                 // Smart touch routing for SHIZUKU_COCKPIT:
@@ -2683,15 +2744,23 @@ class CockpitProjectionManager(
                         lastDownTime.set(nowUptime)
                         nowUptime
                     }
-                    MotionEvent.ACTION_MOVE,
+                    MotionEvent.ACTION_MOVE -> {
+                        val saved = lastDownTime.get()
+                        if (saved > 0L && (nowUptime - saved) <= 10_000L) {
+                            saved
+                        } else {
+                            lastDownTime.set(nowUptime)
+                            nowUptime
+                        }
+                    }
                     MotionEvent.ACTION_UP,
                     MotionEvent.ACTION_CANCEL -> {
-                        val saved = lastDownTime.get()
-                        if (saved > 0L) saved else nowUptime
+                        val saved = lastDownTime.getAndSet(0L)
+                        if (saved > 0L && (nowUptime - saved) <= 10_000L) saved else nowUptime
                     }
                     else -> {
                         val saved = lastDownTime.get()
-                        if (saved > 0L) saved else nowUptime
+                        if (saved > 0L && (nowUptime - saved) <= 10_000L) saved else nowUptime
                     }
                 }
                 val eventTime = maxOf(downTime, nowUptime)
@@ -2706,6 +2775,7 @@ class CockpitProjectionManager(
                 )
 
                 if (packet.synthesizeClickUp) {
+                    lastDownTime.set(0L)
                     val clickDur = touchCfg.tapDurationMs.coerceIn(16L, 120L)
                     val upTime = maxOf(downTime + clickDur, SystemClock.uptimeMillis())
                     dispatchSynthesizedMotionEvent(
@@ -2966,8 +3036,8 @@ class CockpitProjectionManager(
             val now = SystemClock.uptimeMillis()
             val downEvent = KeyEvent(now, now, KeyEvent.ACTION_DOWN, androidKey, 0)
             val upEvent = KeyEvent(now, now + 15L, KeyEvent.ACTION_UP, androidKey, 0)
-            val downHandled = decorView.dispatchKeyEvent(downEvent)
-            val upHandled = decorView.dispatchKeyEvent(upEvent)
+            val downHandled = runCatching { decorView.dispatchKeyEvent(downEvent) }.getOrDefault(false)
+            val upHandled = runCatching { decorView.dispatchKeyEvent(upEvent) }.getOrDefault(false)
             _stats.update {
                 it.copy(
                     statusMessage = "Cockpit HardKey -> KeyCode=$androidKey"
@@ -3019,14 +3089,29 @@ class CockpitProjectionManager(
         isShizukuLauncherGridVisible = true
         val existing = cockpitPresentation
         cockpitPresentation = null
-        if (Looper.myLooper() == Looper.getMainLooper()) {
+        if (existingOverlay == null && existing == null) return
+        val dismissAction: () -> Unit = {
             runCatching { existingOverlay?.dismiss() }
             runCatching { existing?.dismiss() }
+            Unit
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            dismissAction()
         } else {
-            mainHandler.post {
-                runCatching { existingOverlay?.dismiss() }
-                runCatching { existing?.dismiss() }
-            }
+            mainHandler.post(dismissAction)
+        }
+    }
+
+    private suspend fun dismissPresentationSafelySuspend() {
+        val existingOverlay = shizukuLeftPanelOverlay
+        shizukuLeftPanelOverlay = null
+        isShizukuLauncherGridVisible = true
+        val existing = cockpitPresentation
+        cockpitPresentation = null
+        if (existingOverlay == null && existing == null) return
+        withContext(NonCancellable + Dispatchers.Main.immediate) {
+            runCatching { existingOverlay?.dismiss() }
+            runCatching { existing?.dismiss() }
         }
     }
 
@@ -3035,9 +3120,9 @@ class CockpitProjectionManager(
         updateStatus: Boolean
     ) {
         stopEncoderOnlyLocked()
-        isMirrorTouchSequenceActive = false
+        resetTouchState()
 
-        dismissPresentationSafely()
+        dismissPresentationSafelySuspend()
 
         runCatching { virtualDisplay?.release() }
         virtualDisplay = null
@@ -3522,6 +3607,7 @@ class CockpitProjectionManager(
         x: Float,
         y: Float
     ): Boolean {
+        if (!x.isFinite() || !y.isFinite()) return false
         val event = MotionEvent.obtain(
             downTime,
             eventTime,
@@ -3533,7 +3619,7 @@ class CockpitProjectionManager(
             source = InputDevice.SOURCE_TOUCHSCREEN
         }
         return try {
-            decorView.dispatchTouchEvent(event)
+            runCatching { decorView.dispatchTouchEvent(event) }.getOrDefault(false)
         } finally {
             event.recycle()
         }
@@ -3715,6 +3801,7 @@ private class PresentationLifecycleOwner :
     private val lifecycleRegistry = LifecycleRegistry(this)
     private val store = ViewModelStore()
     private val savedStateController = SavedStateRegistryController.create(this)
+    private var destroyed = false
 
     override val lifecycle: Lifecycle
         get() = lifecycleRegistry
@@ -3726,23 +3813,56 @@ private class PresentationLifecycleOwner :
         get() = savedStateController.savedStateRegistry
 
     fun onCreate() {
-        savedStateController.performRestore(null)
-        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
+        if (destroyed || lifecycleRegistry.currentState != Lifecycle.State.INITIALIZED) return
+        runCatching {
+            savedStateController.performRestore(null)
+            lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
+        }
     }
 
     fun onStart() {
-        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
-        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+        if (destroyed) return
+        runCatching {
+            if (lifecycleRegistry.currentState == Lifecycle.State.INITIALIZED) {
+                savedStateController.performRestore(null)
+                lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
+            }
+            if (!lifecycleRegistry.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
+            }
+            if (!lifecycleRegistry.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+            }
+        }
     }
 
     fun onStop() {
-        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
-        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
+        if (destroyed) return
+        runCatching {
+            if (lifecycleRegistry.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
+            }
+            if (lifecycleRegistry.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
+            }
+        }
     }
 
     fun onDestroy() {
-        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
-        store.clear()
+        if (destroyed) return
+        destroyed = true
+        runCatching {
+            if (lifecycleRegistry.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
+            }
+            if (lifecycleRegistry.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
+            }
+            if (lifecycleRegistry.currentState.isAtLeast(Lifecycle.State.CREATED)) {
+                lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
+            }
+        }
+        runCatching { store.clear() }
     }
 }
 
@@ -3761,12 +3881,14 @@ class CockpitPresentation(
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window?.apply {
-            setFlags(
-                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
-                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
-            )
-            setLayout(targetWidth, targetHeight)
+        runCatching {
+            window?.apply {
+                setFlags(
+                    WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+                    WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
+                )
+                setLayout(targetWidth, targetHeight)
+            }
         }
 
         lifecycleOwner.onCreate()
@@ -3795,22 +3917,24 @@ class CockpitPresentation(
                 }
             }
         }
-        setContentView(composeView, ViewGroup.LayoutParams(targetWidth, targetHeight))
-        window?.setLayout(targetWidth, targetHeight)
+        runCatching {
+            setContentView(composeView, ViewGroup.LayoutParams(targetWidth, targetHeight))
+            window?.setLayout(targetWidth, targetHeight)
+        }
     }
 
     override fun onStart() {
-        super.onStart()
+        runCatching { super.onStart() }
         lifecycleOwner.onStart()
     }
 
     override fun onStop() {
         lifecycleOwner.onStop()
-        super.onStop()
+        runCatching { super.onStop() }
     }
 
     override fun dismiss() {
-        super.dismiss()
+        runCatching { super.dismiss() }
         lifecycleOwner.onDestroy()
     }
 }

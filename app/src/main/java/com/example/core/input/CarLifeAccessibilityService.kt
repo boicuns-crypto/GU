@@ -22,8 +22,10 @@ import android.view.Surface
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -66,10 +68,15 @@ class CarLifeAccessibilityService : AccessibilityService() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val autoConfirmInProgress = AtomicBoolean(false)
 
+    @Volatile
+    var currentForegroundPackage: String? = null
+        internal set
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
         _isServiceEnabled.value = true
+        resetGestureState()
         Log.i(TAG, "CarLifeAccessibilityService connected (canPerformGestures=true, autoConfirmReady=true)")
     }
 
@@ -81,6 +88,7 @@ class CarLifeAccessibilityService : AccessibilityService() {
             pkgName.isNotBlank() &&
             !isTransientSystemWindowPackage(pkgName)
         ) {
+            currentForegroundPackage = pkgName
             _isYouTubeForegroundActive.value = isYouTubePackage(pkgName)
         }
         if (!isAutoConfirmMediaProjectionArmed()) return
@@ -91,7 +99,10 @@ class CarLifeAccessibilityService : AccessibilityService() {
         val tapDelayMs = resolveAutoConfirmDelayMs()
         mainHandler.postDelayed({
             try {
-                attemptAutoConfirmMediaProjectionWindow()
+                runCatching { attemptAutoConfirmMediaProjectionWindow() }
+                    .onFailure { e ->
+                        Log.w(TAG, "Auto-confirm MediaProjection window error: ${e.message}")
+                    }
             } finally {
                 autoConfirmInProgress.set(false)
             }
@@ -223,9 +234,16 @@ class CarLifeAccessibilityService : AccessibilityService() {
         )
     }
 
-    override fun onInterrupt() {
+    fun resetGestureState() {
+        touchStartX = 0f
+        touchStartY = 0f
+        touchDownUptimeMs = 0L
         isTrackingGesture = false
         movementPoints.clear()
+    }
+
+    override fun onInterrupt() {
+        resetGestureState()
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
@@ -234,8 +252,10 @@ class CarLifeAccessibilityService : AccessibilityService() {
         }
         _isServiceEnabled.value = false
         _isYouTubeForegroundActive.value = false
-        isTrackingGesture = false
-        movementPoints.clear()
+        currentForegroundPackage = null
+        mainHandler.removeCallbacksAndMessages(null)
+        autoConfirmInProgress.set(false)
+        resetGestureState()
         return super.onUnbind(intent)
     }
 
@@ -245,8 +265,10 @@ class CarLifeAccessibilityService : AccessibilityService() {
         }
         _isServiceEnabled.value = false
         _isYouTubeForegroundActive.value = false
-        isTrackingGesture = false
-        movementPoints.clear()
+        currentForegroundPackage = null
+        mainHandler.removeCallbacksAndMessages(null)
+        autoConfirmInProgress.set(false)
+        resetGestureState()
         super.onDestroy()
     }
 
@@ -255,6 +277,21 @@ class CarLifeAccessibilityService : AccessibilityService() {
      * (automatically updated for current portrait / landscape orientation).
      */
     fun getPhysicalScreenSize(): Pair<Int, Int> = computePhysicalScreenSize(this)
+
+    private fun clampScreenCoordinate(x: Float, y: Float): Pair<Float, Float>? {
+        if (!x.isFinite() || !y.isFinite()) return null
+        val (w, h) = runCatching { getPhysicalScreenSize() }.getOrDefault(0 to 0)
+        val clampedX = if (w > 1) x.coerceIn(0f, (w - 1).toFloat()) else x.coerceAtLeast(0f)
+        val clampedY = if (h > 1) y.coerceIn(0f, (h - 1).toFloat()) else y.coerceAtLeast(0f)
+        return clampedX to clampedY
+    }
+
+    private fun createDiagnosticGestureCallback(kind: String): GestureResultCallback =
+        object : GestureResultCallback() {
+            override fun onCancelled(gestureDescription: GestureDescription?) {
+                Log.w(TAG, "dispatchGesture cancelled ($kind)")
+            }
+        }
 
     /**
      * Synthesizes a single tap gesture (configured via [TouchSettingsPreferences], default `50 ms`) at `(x, y)` on [displayId].
@@ -265,8 +302,7 @@ class CarLifeAccessibilityService : AccessibilityService() {
         y: Float,
         durationMs: Long = TouchSettingsPreferences.config.value.tapDurationMs
     ): Boolean {
-        val safeX = x.coerceAtLeast(0f)
-        val safeY = y.coerceAtLeast(0f)
+        val (safeX, safeY) = clampScreenCoordinate(x, y) ?: return false
         val path = Path().apply {
             moveTo(safeX, safeY)
         }
@@ -278,7 +314,9 @@ class CarLifeAccessibilityService : AccessibilityService() {
         val builder = GestureDescription.Builder().addStroke(stroke)
         applyTargetDisplayId(builder, displayId)
         return runCatching {
-            dispatchGesture(builder.build(), null, null)
+            dispatchGesture(builder.build(), createDiagnosticGestureCallback("tap"), mainHandler)
+        }.onFailure { e ->
+            Log.w(TAG, "injectTap failed: ${e.message}")
         }.getOrDefault(false)
     }
 
@@ -291,8 +329,7 @@ class CarLifeAccessibilityService : AccessibilityService() {
         y: Float,
         durationMs: Long = TouchSettingsPreferences.config.value.longPressDurationMs
     ): Boolean {
-        val safeX = x.coerceAtLeast(0f)
-        val safeY = y.coerceAtLeast(0f)
+        val (safeX, safeY) = clampScreenCoordinate(x, y) ?: return false
         val path = Path().apply {
             moveTo(safeX, safeY)
         }
@@ -304,7 +341,9 @@ class CarLifeAccessibilityService : AccessibilityService() {
         val builder = GestureDescription.Builder().addStroke(stroke)
         applyTargetDisplayId(builder, displayId)
         return runCatching {
-            dispatchGesture(builder.build(), null, null)
+            dispatchGesture(builder.build(), createDiagnosticGestureCallback("longPress"), mainHandler)
+        }.onFailure { e ->
+            Log.w(TAG, "injectLongPress failed: ${e.message}")
         }.getOrDefault(false)
     }
 
@@ -316,11 +355,16 @@ class CarLifeAccessibilityService : AccessibilityService() {
         x: Float,
         y: Float
     ): Boolean {
+        val (safeX, safeY) = clampScreenCoordinate(x, y) ?: return false
         val tapDuration = TouchSettingsPreferences.config.value.tapDurationMs
-        val firstOk = injectTap(displayId = displayId, x = x, y = y, durationMs = tapDuration)
+        val firstOk = injectTap(displayId = displayId, x = safeX, y = safeY, durationMs = tapDuration)
         if (!firstOk) return false
-        Handler(Looper.getMainLooper()).postDelayed(
-            { injectTap(displayId = displayId, x = x, y = y, durationMs = tapDuration) },
+        mainHandler.postDelayed(
+            {
+                runCatching {
+                    injectTap(displayId = displayId, x = safeX, y = safeY, durationMs = tapDuration)
+                }
+            },
             DOUBLE_TAP_INTERVAL_MS
         )
         return true
@@ -336,12 +380,32 @@ class CarLifeAccessibilityService : AccessibilityService() {
         durationMs: Long = 150L
     ): Boolean {
         if (points.isEmpty()) return false
-        val first = points.first()
+        val sanitized = ArrayList<Pair<Float, Float>>(points.size)
+        for (pt in points) {
+            val clamped = clampScreenCoordinate(pt.first, pt.second) ?: continue
+            val prev = sanitized.lastOrNull()
+            if (prev == null ||
+                kotlin.math.abs(clamped.first - prev.first) >= 0.5f ||
+                kotlin.math.abs(clamped.second - prev.second) >= 0.5f
+            ) {
+                sanitized.add(clamped)
+            }
+        }
+        if (sanitized.isEmpty()) return false
+        if (sanitized.size == 1) {
+            return injectTap(
+                displayId = displayId,
+                x = sanitized[0].first,
+                y = sanitized[0].second,
+                durationMs = TouchSettingsPreferences.config.value.tapDurationMs
+            )
+        }
+        val first = sanitized.first()
         val path = Path().apply {
-            moveTo(first.first.coerceAtLeast(0f), first.second.coerceAtLeast(0f))
-            for (i in 1 until points.size) {
-                val pt = points[i]
-                lineTo(pt.first.coerceAtLeast(0f), pt.second.coerceAtLeast(0f))
+            moveTo(first.first, first.second)
+            for (i in 1 until sanitized.size) {
+                val pt = sanitized[i]
+                lineTo(pt.first, pt.second)
             }
         }
         val clampedDuration = durationMs.coerceIn(MIN_SWIPE_DURATION_MS, MAX_SWIPE_DURATION_MS)
@@ -349,7 +413,9 @@ class CarLifeAccessibilityService : AccessibilityService() {
         val builder = GestureDescription.Builder().addStroke(stroke)
         applyTargetDisplayId(builder, displayId)
         return runCatching {
-            dispatchGesture(builder.build(), null, null)
+            dispatchGesture(builder.build(), createDiagnosticGestureCallback("path"), mainHandler)
+        }.onFailure { e ->
+            Log.w(TAG, "injectPathGesture failed: ${e.message}")
         }.getOrDefault(false)
     }
 
@@ -366,18 +432,23 @@ class CarLifeAccessibilityService : AccessibilityService() {
         if (count <= 0) return false
         val builder = GestureDescription.Builder()
         val clampedDuration = durationMs.coerceIn(MIN_SWIPE_DURATION_MS, MAX_SWIPE_DURATION_MS)
+        var addedStrokes = 0
         for (i in 0 until count) {
-            val s = startPointers[i]
-            val e = endPointers[i]
+            val s = clampScreenCoordinate(startPointers[i].x, startPointers[i].y) ?: continue
+            val e = clampScreenCoordinate(endPointers[i].x, endPointers[i].y) ?: continue
             val p = Path().apply {
-                moveTo(s.x.coerceAtLeast(0f), s.y.coerceAtLeast(0f))
-                lineTo(e.x.coerceAtLeast(0f), e.y.coerceAtLeast(0f))
+                moveTo(s.first, s.second)
+                lineTo(e.first, e.second)
             }
             builder.addStroke(GestureDescription.StrokeDescription(p, 0L, clampedDuration))
+            addedStrokes++
         }
+        if (addedStrokes == 0) return false
         applyTargetDisplayId(builder, displayId)
         return runCatching {
-            dispatchGesture(builder.build(), null, null)
+            dispatchGesture(builder.build(), createDiagnosticGestureCallback("multiTouch"), mainHandler)
+        }.onFailure { e ->
+            Log.w(TAG, "injectMultiTouchGesture failed: ${e.message}")
         }.getOrDefault(false)
     }
 
@@ -397,57 +468,68 @@ class CarLifeAccessibilityService : AccessibilityService() {
         isDoubleClick: Boolean = false,
         isLongPress: Boolean = false
     ): Boolean {
+        val (safeX, safeY) = clampScreenCoordinate(x, y) ?: run {
+            resetGestureState()
+            return false
+        }
         val touchCfg = TouchSettingsPreferences.config.value
 
         if (isDoubleClick) {
-            isTrackingGesture = false
-            movementPoints.clear()
-            return injectDoubleTap(displayId = displayId, x = x, y = y)
+            resetGestureState()
+            return injectDoubleTap(displayId = displayId, x = safeX, y = safeY)
         }
         if (isLongPress) {
-            isTrackingGesture = false
-            movementPoints.clear()
+            resetGestureState()
             return injectLongPress(
                 displayId = displayId,
-                x = x,
-                y = y,
+                x = safeX,
+                y = safeY,
                 durationMs = touchCfg.longPressDurationMs
             )
         }
         if (synthesizeClickUp) {
-            isTrackingGesture = false
-            movementPoints.clear()
+            resetGestureState()
             return injectTap(
                 displayId = displayId,
-                x = x,
-                y = y,
+                x = safeX,
+                y = safeY,
                 durationMs = touchCfg.tapDurationMs
             )
         }
 
+        val nowUptimeMs = SystemClock.uptimeMillis()
+        if (isTrackingGesture &&
+            touchDownUptimeMs > 0L &&
+            (nowUptimeMs - touchDownUptimeMs) > STALE_GESTURE_TIMEOUT_MS
+        ) {
+            Log.w(TAG, "Resetting stale 0x0006 gesture after ${nowUptimeMs - touchDownUptimeMs}ms without ACTION_UP")
+            resetGestureState()
+        }
+
         return when (action) {
             MotionEvent.ACTION_DOWN -> {
-                touchStartX = x
-                touchStartY = y
-                touchDownUptimeMs = SystemClock.uptimeMillis()
+                touchStartX = safeX
+                touchStartY = safeY
+                touchDownUptimeMs = nowUptimeMs
                 movementPoints.clear()
-                movementPoints.add(x to y)
+                movementPoints.add(safeX to safeY)
                 isTrackingGesture = true
                 true
             }
 
             MotionEvent.ACTION_MOVE -> {
                 if (!isTrackingGesture) {
-                    touchStartX = x
-                    touchStartY = y
-                    touchDownUptimeMs = SystemClock.uptimeMillis()
+                    touchStartX = safeX
+                    touchStartY = safeY
+                    touchDownUptimeMs = nowUptimeMs
                     movementPoints.clear()
+                    movementPoints.add(safeX to safeY)
                     isTrackingGesture = true
                 }
                 val lastPt = movementPoints.lastOrNull()
                 val deadzoneSq = touchCfg.moveDeadzonePxSq
                 val shouldAppend = lastPt == null ||
-                    ((x - lastPt.first) * (x - lastPt.first) + (y - lastPt.second) * (y - lastPt.second) >= deadzoneSq)
+                    ((safeX - lastPt.first) * (safeX - lastPt.first) + (safeY - lastPt.second) * (safeY - lastPt.second) >= deadzoneSq)
                 if (shouldAppend) {
                     if (movementPoints.size >= MAX_PATH_POINTS) {
                         // Keep start point and decimate interior points smoothly for long map drags
@@ -459,7 +541,7 @@ class CarLifeAccessibilityService : AccessibilityService() {
                         movementPoints.clear()
                         movementPoints.addAll(compacted)
                     }
-                    movementPoints.add(x to y)
+                    movementPoints.add(safeX to safeY)
                 }
                 true
             }
@@ -468,28 +550,28 @@ class CarLifeAccessibilityService : AccessibilityService() {
                 if (!isTrackingGesture) {
                     injectTap(
                         displayId = displayId,
-                        x = x,
-                        y = y,
+                        x = safeX,
+                        y = safeY,
                         durationMs = touchCfg.tapDurationMs
                     )
                 } else {
                     isTrackingGesture = false
-                    movementPoints.add(x to y)
-                    val upTimeMs = SystemClock.uptimeMillis()
+                    movementPoints.add(safeX to safeY)
+                    val upTimeMs = nowUptimeMs
                     val elapsedMs = (upTimeMs - touchDownUptimeMs).coerceAtLeast(0L)
                     val isTap = isShortTapGesture(
                         startX = touchStartX,
                         startY = touchStartY,
-                        endX = x,
-                        endY = y,
+                        endX = safeX,
+                        endY = safeY,
                         points = movementPoints,
                         tapSlopPx = touchCfg.tapSlopPx
                     )
                     val result = if (isTap) {
                         injectTap(
                             displayId = displayId,
-                            x = x,
-                            y = y,
+                            x = safeX,
+                            y = safeY,
                             durationMs = touchCfg.tapDurationMs
                         )
                     } else {
@@ -504,28 +586,88 @@ class CarLifeAccessibilityService : AccessibilityService() {
                             durationMs = swipeDurationMs
                         )
                     }
-                    movementPoints.clear()
+                    resetGestureState()
                     Log.d(
                         TAG,
-                        "0x0006 gesture dispatched (${if (isTap) "TAP ${touchCfg.tapDurationMs}ms" else "SWIPE ${elapsedMs}ms×${touchCfg.swipeSpeedFactor}"}) -> display=$displayId (${x.toInt()},${y.toInt()}) ok=$result"
+                        "0x0006 gesture dispatched (${if (isTap) "TAP ${touchCfg.tapDurationMs}ms" else "SWIPE ${elapsedMs}ms×${touchCfg.swipeSpeedFactor}"}) -> display=$displayId (${safeX.toInt()},${safeY.toInt()}) ok=$result"
                     )
                     result
                 }
             }
 
             else -> {
-                isTrackingGesture = false
-                movementPoints.clear()
+                resetGestureState()
                 false
             }
         }
     }
 
-    fun performBackAction(): Boolean = performGlobalAction(GLOBAL_ACTION_BACK)
+    fun isSplitScreenActive(): Boolean {
+        val windowList = runCatching { windows }.getOrNull().orEmpty()
+        if (windowList.any { it.type == AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER }) {
+            return true
+        }
+        val appRects = ArrayList<Pair<String, Rect>>()
+        for (win in windowList) {
+            if (win.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
+            val root = runCatching { win.root }.getOrNull()
+            val pkg = root?.packageName?.toString().orEmpty()
+            if (pkg.isBlank() || isTransientSystemWindowPackage(pkg)) continue
+            val bounds = Rect()
+            runCatching { win.getBoundsInScreen(bounds) }
+            if (bounds.width() > 0 && bounds.height() > 0) {
+                appRects.add(pkg to bounds)
+            }
+        }
+        if (appRects.size < 2) return false
+        for (i in 0 until appRects.size) {
+            for (j in i + 1 until appRects.size) {
+                val (pkgA, rectA) = appRects[i]
+                val (pkgB, rectB) = appRects[j]
+                if (!pkgA.equals(pkgB, ignoreCase = true) && !Rect.intersects(rectA, rectB)) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
 
-    fun performHomeAction(): Boolean = performGlobalAction(GLOBAL_ACTION_HOME)
+    fun isPackageInForeground(packageName: String): Boolean {
+        val target = packageName.trim()
+        if (target.isEmpty()) return false
+        if (currentForegroundPackage.equals(target, ignoreCase = true)) return true
+        val activeRootPkg = runCatching { rootInActiveWindow?.packageName?.toString() }.getOrNull()
+        if (activeRootPkg.equals(target, ignoreCase = true)) return true
+        val windowList = runCatching { windows }.getOrNull().orEmpty()
+        return windowList.any { win ->
+            win.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
+                runCatching { win.root?.packageName?.toString() }.getOrNull()
+                    .equals(target, ignoreCase = true)
+        }
+    }
 
-    fun performRecentsAction(): Boolean = performGlobalAction(GLOBAL_ACTION_RECENTS)
+    suspend fun awaitForegroundPackage(
+        packageName: String,
+        timeoutMs: Long = 1_600L
+    ): Boolean {
+        val cleanPkg = packageName.trim()
+        if (cleanPkg.isEmpty()) return false
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs.coerceAtLeast(100L)
+        while (SystemClock.elapsedRealtime() < deadline) {
+            if (isPackageInForeground(cleanPkg)) return true
+            delay(50L)
+        }
+        return isPackageInForeground(cleanPkg)
+    }
+
+    fun performBackAction(): Boolean =
+        runCatching { performGlobalAction(GLOBAL_ACTION_BACK) }.getOrDefault(false)
+
+    fun performHomeAction(): Boolean =
+        runCatching { performGlobalAction(GLOBAL_ACTION_HOME) }.getOrDefault(false)
+
+    fun performRecentsAction(): Boolean =
+        runCatching { performGlobalAction(GLOBAL_ACTION_RECENTS) }.getOrDefault(false)
 
     fun performToggleSplitScreenAction(): Boolean =
         runCatching { performGlobalAction(GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN) }.getOrDefault(false)
@@ -564,6 +706,7 @@ class CarLifeAccessibilityService : AccessibilityService() {
         const val MAX_SWIPE_DURATION_MS = 1500L
         const val EDGE_BACK_GUARD_PX = 14f
         private const val MAX_PATH_POINTS = 64
+        private const val STALE_GESTURE_TIMEOUT_MS = 8_000L
         private const val TAP_SLOP_PX_SQ = 256f // 16 px threshold
         private const val MAX_TRAVERSE_NODES = 180
         private const val AUTO_CONFIRM_DEBOUNCE_MS = 120L

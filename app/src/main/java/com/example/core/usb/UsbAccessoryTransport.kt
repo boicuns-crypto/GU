@@ -31,6 +31,7 @@ import kotlin.concurrent.withLock
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -101,7 +102,13 @@ sealed interface UsbTransportState {
 class UsbAccessoryTransport(
     context: Context,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    private val externalScope: CoroutineScope = CoroutineScope(SupervisorJob() + ioDispatcher),
+    private val externalScope: CoroutineScope = CoroutineScope(
+        SupervisorJob() +
+            ioDispatcher +
+            CoroutineExceptionHandler { _, t ->
+                Log.w(TAG, "USB transport scope error: ${t.message}")
+            }
+    ),
     private val openRetryDelaysMs: LongArray = DEFAULT_OPEN_RETRY_DELAYS_MS
 ) {
     private val appContext = context.applicationContext
@@ -170,62 +177,66 @@ class UsbAccessoryTransport(
 
     private val usbBroadcastReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            when (intent.action) {
-                ACTION_USB_PERMISSION -> {
-                    val accessory = extractAccessoryFromIntent(intent)
-                    val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
-                    if (granted && accessory != null) {
-                        Log.i(TAG, "USB AOA permission granted for ${accessory.manufacturer}/${accessory.model}")
-                        externalScope.launch { openAccessorySession(accessory) }
-                    } else {
-                        Log.w(TAG, "USB AOA permission denied by user")
-                        _state.value = UsbTransportState.Error(
-                            reason = "USB Accessory permission denied for Jetta VS7 / CarLife Head Unit",
-                            recoverable = true
-                        )
+            runCatching {
+                when (intent.action) {
+                    ACTION_USB_PERMISSION -> {
+                        val accessory = extractAccessoryFromIntent(intent)
+                        val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
+                        if (granted && accessory != null) {
+                            Log.i(TAG, "USB AOA permission granted for ${accessory.manufacturer}/${accessory.model}")
+                            externalScope.launch { openAccessorySession(accessory) }
+                        } else {
+                            Log.w(TAG, "USB AOA permission denied by user")
+                            _state.value = UsbTransportState.Error(
+                                reason = "USB Accessory permission denied for Jetta VS7 / CarLife Head Unit",
+                                recoverable = true
+                            )
+                        }
                     }
-                }
 
-                UsbManager.ACTION_USB_ACCESSORY_DETACHED -> {
-                    val detached = extractAccessoryFromIntent(intent)
-                    val snapshotSessionId = activeSessionId
-                    val snapshotOpenedElapsed = activeSessionOpenedElapsedMs
-                    val snapshotAccessory = activeAccessory
-                    if (snapshotSessionId != 0L && (detached == null || detached == snapshotAccessory)) {
-                        val elapsedSinceOpen = SystemClock.elapsedRealtime() - snapshotOpenedElapsed
-                        val accessoryStillPresent = detached != null &&
-                            runCatching { usbManager.accessoryList?.any { it == detached } == true }
-                                .getOrDefault(false)
-                        if (snapshotOpenedElapsed >= 0L &&
-                            elapsedSinceOpen in 0L until STALE_DETACH_GUARD_MS &&
-                            accessoryStillPresent
-                        ) {
-                            Log.w(
-                                TAG,
-                                "Ignoring stale DETACHED broadcast (${elapsedSinceOpen}ms after open; accessory still present)"
-                            )
-                            return
-                        }
-                        Log.i(TAG, "USB AOA accessory detached from Head Unit (session=$snapshotSessionId)")
-                        externalScope.launch {
-                            closeSession(
-                                reason = "USB cable / Head Unit disconnected",
-                                expectedSessionId = snapshotSessionId
-                            )
-                        }
-                    } else if (snapshotSessionId == 0L && _state.value !is UsbTransportState.Disconnected) {
-                        val anyPresent = runCatching { usbManager.accessoryList?.isNotEmpty() == true }
-                            .getOrDefault(false)
-                        if (!anyPresent) {
+                    UsbManager.ACTION_USB_ACCESSORY_DETACHED -> {
+                        val detached = extractAccessoryFromIntent(intent)
+                        val snapshotSessionId = activeSessionId
+                        val snapshotOpenedElapsed = activeSessionOpenedElapsedMs
+                        val snapshotAccessory = activeAccessory
+                        if (snapshotSessionId != 0L && (detached == null || detached == snapshotAccessory)) {
+                            val elapsedSinceOpen = SystemClock.elapsedRealtime() - snapshotOpenedElapsed
+                            val accessoryStillPresent = detached != null &&
+                                runCatching { usbManager.accessoryList?.any { it == detached } == true }
+                                    .getOrDefault(false)
+                            if (snapshotOpenedElapsed >= 0L &&
+                                elapsedSinceOpen in 0L until STALE_DETACH_GUARD_MS &&
+                                accessoryStillPresent
+                            ) {
+                                Log.w(
+                                    TAG,
+                                    "Ignoring stale DETACHED broadcast (${elapsedSinceOpen}ms after open; accessory still present)"
+                                )
+                                return
+                            }
+                            Log.i(TAG, "USB AOA accessory detached from Head Unit (session=$snapshotSessionId)")
                             externalScope.launch {
                                 closeSession(
-                                    reason = "USB cable detached while idle",
-                                    expectedSessionId = 0L
+                                    reason = "USB cable / Head Unit disconnected",
+                                    expectedSessionId = snapshotSessionId
                                 )
+                            }
+                        } else if (snapshotSessionId == 0L && _state.value !is UsbTransportState.Disconnected) {
+                            val anyPresent = runCatching { usbManager.accessoryList?.isNotEmpty() == true }
+                                .getOrDefault(false)
+                            if (!anyPresent) {
+                                externalScope.launch {
+                                    closeSession(
+                                        reason = "USB cable detached while idle",
+                                        expectedSessionId = 0L
+                                    )
+                                }
                             }
                         }
                     }
                 }
+            }.onFailure { err ->
+                Log.w(TAG, "usbBroadcastReceiver error: ${err.message}")
             }
         }
     }
@@ -337,9 +348,24 @@ class UsbAccessoryTransport(
             return@withLock false
         }
 
-        val rawFd = pfd.fileDescriptor
-        val fis = FileInputStream(rawFd)
-        val fos = FileOutputStream(rawFd)
+        var fis: FileInputStream? = null
+        var fos: FileOutputStream? = null
+        try {
+            val rawFd = pfd.fileDescriptor
+            if (!rawFd.valid()) {
+                throw java.io.IOException("Closed or invalid USB AOA FileDescriptor")
+            }
+            fis = FileInputStream(rawFd)
+            fos = FileOutputStream(rawFd)
+        } catch (t: Throwable) {
+            runCatching { fis?.close() }
+            runCatching { fos?.close() }
+            runCatching { pfd.close() }
+            val msg = "Failed to open USB AOA FD streams for ${info.manufacturer}/${info.model}: ${t.message}"
+            Log.e(TAG, msg, t)
+            _state.value = UsbTransportState.Error(reason = msg, recoverable = true)
+            return@withLock false
+        }
         val newSessionId = sessionGeneration.incrementAndGet()
 
         parcelFd = pfd

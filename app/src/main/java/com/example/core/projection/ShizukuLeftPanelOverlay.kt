@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.res.Configuration
 import android.graphics.PixelFormat
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.util.Log
 import android.view.Display
@@ -38,6 +40,7 @@ private class OverlayLifecycleOwner :
     private val registry = LifecycleRegistry(this)
     private val store = ViewModelStore()
     private val savedStateController = SavedStateRegistryController.create(this)
+    private var destroyed = false
 
     override val lifecycle: Lifecycle
         get() = registry
@@ -49,17 +52,31 @@ private class OverlayLifecycleOwner :
         get() = savedStateController.savedStateRegistry
 
     fun start() {
-        savedStateController.performRestore(null)
-        registry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
-        registry.handleLifecycleEvent(Lifecycle.Event.ON_START)
-        registry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+        if (destroyed || registry.currentState != Lifecycle.State.INITIALIZED) return
+        runCatching {
+            savedStateController.performRestore(null)
+            registry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
+            registry.handleLifecycleEvent(Lifecycle.Event.ON_START)
+            registry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+        }
     }
 
     fun destroy() {
-        registry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
-        registry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
-        registry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
-        store.clear()
+        if (destroyed) return
+        destroyed = true
+        runCatching {
+            val state = registry.currentState
+            if (state.isAtLeast(Lifecycle.State.RESUMED)) {
+                registry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
+            }
+            if (registry.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                registry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
+            }
+            if (registry.currentState.isAtLeast(Lifecycle.State.CREATED)) {
+                registry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
+            }
+        }
+        runCatching { store.clear() }
     }
 }
 
@@ -204,6 +221,8 @@ class ShizukuLeftPanelOverlay(
         }.getOrDefault(false)
     }
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+
     fun dismiss() {
         val view = composeView
         val wm = windowManager
@@ -214,10 +233,19 @@ class ShizukuLeftPanelOverlay(
         attachedDisplayId = Display.DEFAULT_DISPLAY
         attachedWidthPx = 0
         attachedHeightPx = 0
-        if (view != null && wm != null) {
-            runCatching { wm.removeViewImmediate(view) }
+        if (view == null && wm == null && owner == null) return
+        val teardown = {
+            if (view != null && wm != null) {
+                runCatching { wm.removeViewImmediate(view) }
+                    .onFailure { runCatching { wm.removeView(view) } }
+            }
+            runCatching { owner?.destroy() }
         }
-        runCatching { owner?.destroy() }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            teardown()
+        } else {
+            mainHandler.post { teardown() }
+        }
     }
 
     companion object {

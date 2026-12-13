@@ -646,9 +646,11 @@ class ScreenKeepAliveManager(
 
     private fun runOnMain(block: () -> Unit) {
         if (Looper.myLooper() == Looper.getMainLooper()) {
-            block()
+            runCatching { block() }.onFailure { Log.w(TAG, "runOnMain error: ${it.message}") }
         } else {
-            mainHandler.post(block)
+            mainHandler.post {
+                runCatching { block() }.onFailure { Log.w(TAG, "runOnMain error: ${it.message}") }
+            }
         }
     }
 

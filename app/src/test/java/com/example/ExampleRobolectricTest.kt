@@ -3288,6 +3288,240 @@ class ExampleRobolectricTest {
       manager.shutdown()
     }
   }
+
+  @Test
+  fun `samsung dual-app split launches App 1, awaits foreground, toggles split once, and launches App 2 adjacent`() = kotlinx.coroutines.runBlocking {
+    val baseContext = ApplicationProvider.getApplicationContext<Context>()
+    val shadowPm = Shadows.shadowOf(baseContext.packageManager)
+    val pkg1 = "com.test.nav.app1"
+    val pkg2 = "com.test.music.app2"
+    val intent1 = Intent(Intent.ACTION_MAIN).apply {
+      addCategory(Intent.CATEGORY_LAUNCHER)
+      `package` = pkg1
+      component = android.content.ComponentName(pkg1, "$pkg1.MainActivity")
+    }
+    val intent2 = Intent(Intent.ACTION_MAIN).apply {
+      addCategory(Intent.CATEGORY_LAUNCHER)
+      `package` = pkg2
+      component = android.content.ComponentName(pkg2, "$pkg2.MainActivity")
+    }
+    shadowPm.addResolveInfoForIntent(
+      Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(pkg1),
+      android.content.pm.ResolveInfo().apply {
+        activityInfo = ActivityInfo().apply {
+          packageName = pkg1
+          name = "$pkg1.MainActivity"
+          exported = true
+        }
+      }
+    )
+    shadowPm.addResolveInfoForIntent(
+      Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(pkg2),
+      android.content.pm.ResolveInfo().apply {
+        activityInfo = ActivityInfo().apply {
+          packageName = pkg2
+          name = "$pkg2.MainActivity"
+          exported = true
+        }
+      }
+    )
+
+    val events = mutableListOf<String>()
+    var splitActive = false
+    val fakeEnv = object : CarLifeLauncherRepository.SamsungSplitEnvironment {
+      override fun isActivityInMultiWindow(context: Context): Boolean = splitActive
+      override fun hasAccessibilityService(): Boolean = true
+      override fun isSplitScreenActive(): Boolean = splitActive
+      override suspend fun awaitForegroundPackage(packageName: String, timeoutMs: Long): Boolean {
+        events.add("await:$packageName")
+        return true
+      }
+      override fun performToggleSplitScreen(): Boolean {
+        events.add("toggle")
+        splitActive = true
+        return true
+      }
+      override val primarySettleDelayMs: Long = 0L
+      override val splitEnterWaitPollCount: Int = 2
+      override val splitEnterPollStepMs: Long = 0L
+      override val splitSettleAfterEnterMs: Long = 0L
+      override val alreadySplitDelayMs: Long = 0L
+      override val singleToggleDelayMs: Long = 0L
+      override val noA11ySecondLaunchDelayMs: Long = 0L
+    }
+
+    val trackingContext = object : ContextWrapper(baseContext) {
+      override fun getApplicationContext(): Context = this
+      override fun startActivity(intent: Intent?) {
+        val pkg = intent?.component?.packageName ?: intent?.`package`.orEmpty()
+        val adjacent = ((intent?.flags ?: 0) and Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT) != 0
+        events.add("start:$pkg:adjacent=$adjacent")
+      }
+      override fun startActivity(intent: Intent?, options: Bundle?) {
+        startActivity(intent)
+      }
+    }
+
+    val previousEnv = CarLifeLauncherRepository.samsungSplitEnv
+    try {
+      CarLifeLauncherRepository.samsungSplitEnv = fakeEnv
+      val primaryApp = InstalledAppInfo(
+        label = "Навигатор",
+        packageName = pkg1,
+        activityName = "$pkg1.MainActivity",
+        iconBitmap = null
+      )
+      val started = CarLifeLauncherRepository.launchInSamsungSplitScreen(
+        context = trackingContext,
+        primaryApp = primaryApp,
+        secondPackage = pkg2,
+        secondLabel = "Музыка"
+      )
+      assertTrue(started)
+
+      // Pump Main looper / coroutine continuation
+      repeat(10) {
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        kotlinx.coroutines.delay(15L)
+      }
+      Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+      assertEquals(
+        listOf(
+          "start:$pkg1:adjacent=false",
+          "await:$pkg1",
+          "toggle",
+          "start:$pkg2:adjacent=true"
+        ),
+        events
+      )
+
+      // Case 2: already in split-screen -> toggle MUST NOT run again
+      events.clear()
+      splitActive = true
+      val startedAlreadySplit = CarLifeLauncherRepository.launchInSamsungSplitScreen(
+        context = trackingContext,
+        primaryApp = primaryApp,
+        secondPackage = pkg2,
+        secondLabel = "Музыка"
+      )
+      assertTrue(startedAlreadySplit)
+      repeat(10) {
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        kotlinx.coroutines.delay(15L)
+      }
+      Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+      assertFalse("performToggleSplitScreen must not be called when already in split-screen", events.contains("toggle"))
+      assertEquals(
+        listOf(
+          "start:$pkg1:adjacent=false",
+          "start:$pkg2:adjacent=true"
+        ),
+        events
+      )
+    } finally {
+      CarLifeLauncherRepository.samsungSplitEnv = previousEnv
+      assertNotNull(intent1)
+      assertNotNull(intent2)
+    }
+  }
+
+  @Test
+  fun `cockpitProjectionManager resetTouchState clears mid-gesture state across Mirroring, Cockpit and Shizuku`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val manager = CockpitProjectionManager(
+      context = context,
+      onEncodedVideoNal = { _, _, _ -> }
+    )
+    val shizukuTouches = mutableListOf<Triple<Int, Float, Float>>()
+    val stub = object : ICarLifeShizukuService.Stub() {
+      override fun launchAppOnDisplay(packageName: String?, activityName: String?, displayId: Int) = Unit
+      override fun launchAppOnDisplayWithBounds(
+        packageName: String?, activityName: String?, displayId: Int,
+        left: Int, top: Int, right: Int, bottom: Int
+      ) = Unit
+      override fun resizePackageOnDisplay(
+        packageName: String?, displayId: Int,
+        left: Int, top: Int, right: Int, bottom: Int
+      ) = Unit
+      override fun injectTouch(action: Int, x: Float, y: Float, downTime: Long, eventTime: Long, displayId: Int) {
+        shizukuTouches.add(Triple(action, x, y))
+      }
+      override fun sendKeyEvent(keyCode: Int, displayId: Int) = Unit
+      override fun setNoCutoutOverlayEnabled(enabled: Boolean): Boolean = true
+      override fun setMirrorDensityOverrideEnabled(enabled: Boolean, targetDpi: Int): Boolean = true
+      override fun destroy() = Unit
+    }
+
+    CarLifeShizukuManager.setServiceForTesting(stub)
+    try {
+      // Session 1 left unfinished in MIRRORING (DOWN + MOVE)
+      manager.appMode = AppMode.MIRRORING
+      manager.videoSourceMode = VideoSourceMode.SCREEN_MIRRORING
+      kotlinx.coroutines.runBlocking {
+        manager.injectTouchPacket(CarLifeTouchPacket(MotionEvent.ACTION_DOWN, 640, 360, 1280, 720))
+        manager.injectTouchPacket(CarLifeTouchPacket(MotionEvent.ACTION_MOVE, 650, 360, 1280, 720))
+      }
+      assertTrue(manager.isMirrorTouchSequenceActive)
+
+      // USB Disconnect calls resetTouchState()
+      manager.resetTouchState()
+      assertFalse(manager.isMirrorTouchSequenceActive)
+
+      // Session 2: DOWN -> UP -> CANCEL works in MIRRORING, COCKPIT, and SHIZUKU_COCKPIT
+      val beforeSession2Mirror = manager.stats.value.injectedTouches
+      kotlinx.coroutines.runBlocking {
+        manager.injectTouchPacket(CarLifeTouchPacket(MotionEvent.ACTION_DOWN, 640, 360, 1280, 720))
+        assertTrue(manager.isMirrorTouchSequenceActive)
+        assertEquals(beforeSession2Mirror + 1L, manager.stats.value.injectedTouches)
+        manager.injectTouchPacket(CarLifeTouchPacket(MotionEvent.ACTION_CANCEL, 640, 360, 1280, 720))
+        assertFalse(manager.isMirrorTouchSequenceActive)
+        assertEquals(beforeSession2Mirror + 2L, manager.stats.value.injectedTouches)
+      }
+
+      manager.appMode = AppMode.COCKPIT
+      manager.videoSourceMode = VideoSourceMode.VIRTUAL_DISPLAY
+      kotlinx.coroutines.runBlocking {
+        manager.injectTouchPacket(CarLifeTouchPacket(MotionEvent.ACTION_DOWN, 400, 300, 1280, 720))
+        manager.injectTouchPacket(CarLifeTouchPacket(MotionEvent.ACTION_UP, 400, 300, 1280, 720))
+      }
+
+      manager.appMode = AppMode.SHIZUKU_COCKPIT
+      kotlinx.coroutines.runBlocking {
+        manager.injectTouchPacket(CarLifeTouchPacket(MotionEvent.ACTION_DOWN, 500, 360, 1280, 720))
+        manager.injectTouchPacket(CarLifeTouchPacket(MotionEvent.ACTION_UP, 500, 360, 1280, 720))
+      }
+      assertTrue(shizukuTouches.any { it.first == MotionEvent.ACTION_DOWN })
+      assertTrue(shizukuTouches.any { it.first == MotionEvent.ACTION_UP })
+    } finally {
+      CarLifeShizukuManager.resetForTesting()
+      manager.shutdown()
+    }
+  }
+
+  @Test
+  fun `shizukuLeftPanelOverlay dismiss and CockpitPresentation double dismiss do not throw`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val overlay = com.example.core.projection.ShizukuLeftPanelOverlay(
+      appContext = context,
+      onHomeClick = {},
+      onBackClick = {},
+      onMapClick = {}
+    )
+    overlay.dismiss()
+    overlay.dismiss()
+
+    val dm = context.getSystemService(Context.DISPLAY_SERVICE) as android.hardware.display.DisplayManager
+    val display = dm.getDisplay(android.view.Display.DEFAULT_DISPLAY)
+    val presentation = com.example.core.projection.CockpitPresentation(
+      outerContext = context,
+      display = display,
+      statsFlow = kotlinx.coroutines.flow.MutableStateFlow(com.example.core.projection.ProjectionPipelineStats())
+    )
+    presentation.dismiss()
+    presentation.dismiss()
+  }
 }
 
 

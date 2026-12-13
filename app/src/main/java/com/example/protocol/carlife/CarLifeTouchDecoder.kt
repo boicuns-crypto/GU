@@ -12,6 +12,7 @@ enum class CarLifeTouchEventType(val androidMotionAction: Int, val label: String
     DOWN(MotionEvent.ACTION_DOWN, "ACTION_DOWN"),
     MOVE(MotionEvent.ACTION_MOVE, "ACTION_MOVE"),
     UP(MotionEvent.ACTION_UP, "ACTION_UP"),
+    CANCEL(MotionEvent.ACTION_CANCEL, "ACTION_CANCEL"),
     SINGLE_CLICK(MotionEvent.ACTION_UP, "SINGLE_CLICK"),
     DOUBLE_CLICK(MotionEvent.ACTION_UP, "DOUBLE_CLICK"),
     LONG_PRESS(MotionEvent.ACTION_DOWN, "LONG_PRESS")
@@ -368,7 +369,8 @@ object CarLifeTouchDecoder {
             0 -> CarLifeTouchEventType.DOWN
             1 -> CarLifeTouchEventType.UP
             2 -> CarLifeTouchEventType.MOVE
-            else -> CarLifeTouchEventType.DOWN
+            3 -> CarLifeTouchEventType.CANCEL
+            else -> CarLifeTouchEventType.CANCEL
         }
 
         return buildScaledTouchEvent(
