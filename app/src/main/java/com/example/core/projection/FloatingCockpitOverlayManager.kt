@@ -18,18 +18,14 @@ import android.view.WindowManager
 import android.widget.FrameLayout
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -39,7 +35,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
@@ -397,8 +392,8 @@ class FloatingCockpitOverlay(
             }
 
             val (containerW, containerH) = resolveContainerSizePx(wm, windowCtx)
-            val estWidth = dpToPx(windowCtx, 132f)
-            val estHeight = dpToPx(windowCtx, 50f)
+            val estWidth = dpToPx(windowCtx, COMPACT_BUTTON_SIZE_DP)
+            val estHeight = dpToPx(windowCtx, COMPACT_BUTTON_SIZE_DP)
             val marginPx = dpToPx(windowCtx, 8f)
             val (initialX, initialY) = FloatingCockpitOverlayPolicy.resolveOverlayCoordinatesPx(
                 xFraction = xFraction,
@@ -446,8 +441,8 @@ class FloatingCockpitOverlay(
         val params = layoutParams ?: return
         val ctx = attachedContext ?: return
         val (containerW, containerH) = resolveContainerSizePx(wm, ctx)
-        val viewW = view.width.takeIf { it > 0 } ?: dpToPx(ctx, 132f)
-        val viewH = view.height.takeIf { it > 0 } ?: dpToPx(ctx, 50f)
+        val viewW = view.width.takeIf { it > 0 } ?: dpToPx(ctx, COMPACT_BUTTON_SIZE_DP)
+        val viewH = view.height.takeIf { it > 0 } ?: dpToPx(ctx, COMPACT_BUTTON_SIZE_DP)
         val marginPx = dpToPx(ctx, 8f)
         val (targetX, targetY) = FloatingCockpitOverlayPolicy.resolveOverlayCoordinatesPx(
             xFraction = xFraction,
@@ -543,8 +538,8 @@ class FloatingCockpitOverlay(
             when (event.actionMasked) {
                 MotionEvent.ACTION_MOVE -> {
                     val (containerW, containerH) = resolveContainerSizePx(windowManager, context)
-                    val viewW = width.takeIf { it > 0 } ?: dpToPx(context, 132f)
-                    val viewH = height.takeIf { it > 0 } ?: dpToPx(context, 50f)
+                    val viewW = width.takeIf { it > 0 } ?: dpToPx(context, COMPACT_BUTTON_SIZE_DP)
+                    val viewH = height.takeIf { it > 0 } ?: dpToPx(context, COMPACT_BUTTON_SIZE_DP)
                     val marginPx = dpToPx(context, 8f)
                     val maxX = (containerW - viewW - marginPx).coerceAtLeast(marginPx)
                     val maxY = (containerH - viewH - marginPx).coerceAtLeast(marginPx)
@@ -559,8 +554,8 @@ class FloatingCockpitOverlay(
                 MotionEvent.ACTION_CANCEL -> {
                     if (isDragging) {
                         val (containerW, containerH) = resolveContainerSizePx(windowManager, context)
-                        val viewW = width.takeIf { it > 0 } ?: dpToPx(context, 132f)
-                        val viewH = height.takeIf { it > 0 } ?: dpToPx(context, 50f)
+                        val viewW = width.takeIf { it > 0 } ?: dpToPx(context, COMPACT_BUTTON_SIZE_DP)
+                        val viewH = height.takeIf { it > 0 } ?: dpToPx(context, COMPACT_BUTTON_SIZE_DP)
                         val marginPx = dpToPx(context, 8f)
                         val (fx, fy) = FloatingCockpitOverlayPolicy.normalizeOverlayCoordinates(
                             xPx = lp.x,
@@ -588,6 +583,7 @@ class FloatingCockpitOverlay(
 
     companion object {
         private const val TAG = "FloatingCockpitOverlay"
+        private const val COMPACT_BUTTON_SIZE_DP = 48f
 
         private fun dpToPx(context: Context, dp: Float): Int =
             (dp * context.resources.displayMetrics.density).roundToInt().coerceAtLeast(1)
@@ -617,7 +613,6 @@ fun FloatingCockpitPill(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val colorScheme = MaterialTheme.colorScheme
     val vw = MaterialTheme.vwColors
     val themeMode by ThemePreferences.themeMode.collectAsState()
     val isDark = resolveIsDarkTheme(themeMode)
@@ -637,43 +632,34 @@ fun FloatingCockpitPill(
     } else {
         vw.accentBlue
     }
-    val textColor = if (isDark) Color(0xFFF1F5F9) else Color(0xFF0F172A)
 
     Surface(
         onClick = onClick,
         modifier = modifier
-            .heightIn(min = 48.dp)
+            .size(48.dp)
             .testTag("floating_cockpit_return_button"),
-        shape = RoundedCornerShape(24.dp),
+        shape = CircleShape,
         color = containerBg,
-        contentColor = textColor,
+        contentColor = borderStrokeColor,
         shadowElevation = 6.dp,
         border = BorderStroke(1.5.dp, borderStrokeColor)
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(7.dp)
-                    .clip(CircleShape)
-                    .background(dotColor)
-            )
+        Box(modifier = Modifier.fillMaxSize()) {
             Icon(
                 imageVector = CockpitIcons.AppsGrid,
                 contentDescription = "Вернуться в Кокпит",
                 tint = borderStrokeColor,
-                modifier = Modifier.size(18.dp)
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(20.dp)
             )
-            Text(
-                text = "Кокпит",
-                style = MaterialTheme.typography.labelLarge.copy(
-                    fontWeight = FontWeight.SemiBold
-                ),
-                color = textColor,
-                maxLines = 1
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(7.dp)
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(dotColor)
             )
         }
     }

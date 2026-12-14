@@ -3848,6 +3848,82 @@ class ExampleRobolectricTest {
       com.example.core.projection.FloatingCockpitOverlayState.resetForTest()
     }
   }
+
+  @Test
+  fun `cockpitProjectionManager Mirroring mode starts with Cockpit and switches to phone broadcast when app or split launches`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val manager = CockpitProjectionManager(
+      context = context,
+      onEncodedVideoNal = { _, _, _ -> }
+    )
+    val previousEnv = CarLifeLauncherRepository.samsungSplitEnv
+    try {
+      manager.appMode = AppMode.MIRRORING
+      manager.videoSourceMode = VideoSourceMode.SCREEN_MIRRORING
+      assertFalse("Mirroring mode must default to full Cockpit (not phone screen broadcast)", manager.isMirroringPhoneScreenBroadcast)
+
+      val startedActivities = mutableListOf<Intent>()
+      val trackingContext = object : ContextWrapper(context) {
+        override fun getApplicationContext(): Context = this
+        override fun startActivity(intent: Intent?) {
+          if (intent != null) startedActivities.add(intent)
+        }
+        override fun startActivity(intent: Intent?, options: Bundle?) {
+          if (intent != null) startedActivities.add(intent)
+        }
+      }
+      val fakePkg = context.packageName
+      val fakeApp = InstalledAppInfo(
+        label = "Навигатор",
+        packageName = fakePkg,
+        activityName = MainActivity::class.java.name,
+        iconBitmap = null
+      )
+      CarLifeLauncherRepository.setAppLaunchMode(AppLaunchMode.SCREEN_MIRRORING)
+      val launched = CarLifeLauncherRepository.launchAppOnVirtualDisplay(
+        context = trackingContext,
+        app = fakeApp,
+        targetDisplayId = 0
+      )
+      assertTrue("Expected default-display launch in SCREEN_MIRRORING to succeed", launched)
+      assertTrue("Launching app in Mirroring mode must trigger phone screen broadcast", manager.isMirroringPhoneScreenBroadcast)
+      assertTrue(startedActivities.isNotEmpty())
+
+      // Returning to Cockpit in Mirroring mode must clear phone broadcast flag
+      assertTrue(manager.returnToMirroringCockpit())
+      assertFalse("returnToMirroringCockpit must restore full Cockpit mode", manager.isMirroringPhoneScreenBroadcast)
+
+      // Samsung split-screen launch in Mirroring mode must also trigger phone screen broadcast
+      CarLifeLauncherRepository.samsungSplitEnv =
+        object : CarLifeLauncherRepository.SamsungSplitEnvironment {
+          override fun isActivityInMultiWindow(context: Context): Boolean = true
+          override fun hasAccessibilityService(): Boolean = true
+          override fun isSplitScreenActive(): Boolean = true
+          override suspend fun awaitForegroundPackage(packageName: String, timeoutMs: Long): Boolean = true
+          override fun performToggleSplitScreen(): Boolean = true
+          override val primarySettleDelayMs: Long = 0L
+          override val splitEnterWaitPollCount: Int = 1
+          override val splitEnterPollStepMs: Long = 0L
+          override val splitSettleAfterEnterMs: Long = 0L
+          override val alreadySplitDelayMs: Long = 0L
+          override val singleToggleDelayMs: Long = 0L
+          override val noA11ySecondLaunchDelayMs: Long = 0L
+        }
+      val splitLaunched = CarLifeLauncherRepository.launchInSamsungSplitScreen(
+        context = trackingContext,
+        primaryApp = fakeApp,
+        secondPackage = fakePkg,
+        secondLabel = "Музыка"
+      )
+      assertTrue(splitLaunched)
+      assertTrue("Split-screen launch in Mirroring mode must start phone screen broadcast", manager.isMirroringPhoneScreenBroadcast)
+    } finally {
+      CarLifeLauncherRepository.samsungSplitEnv = previousEnv
+      CarLifeLauncherRepository.onMirroringPhoneBroadcastRequested = null
+      CarLifeLauncherRepository.onFallbackToPhoneScreen = null
+      manager.shutdown()
+    }
+  }
 }
 
 

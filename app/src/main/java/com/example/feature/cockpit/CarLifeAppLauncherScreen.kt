@@ -474,6 +474,9 @@ object CarLifeLauncherRepository {
     var onFallbackToPhoneScreen: (() -> Unit)? = null
 
     @Volatile
+    var onMirroringPhoneBroadcastRequested: (() -> Unit)? = null
+
+    @Volatile
     var onShizukuAppLaunchedOnVirtualDisplay: ((Int) -> Unit)? = null
 
     @Volatile
@@ -685,6 +688,7 @@ object CarLifeLauncherRepository {
                 }.getOrDefault(false)
                 if (started) {
                     com.example.core.projection.FloatingCockpitOverlayState.markExternalLaunchFromCockpit()
+                    onMirroringPhoneBroadcastRequested?.invoke()
                     SplitScreenPairPreferences.recordRecentApp(pkg, "Яндекс Карты")
                     _lastLaunchStatus.value = "Навигация ($pkg) открыта на экране телефона"
                     return true
@@ -925,6 +929,7 @@ object CarLifeLauncherRepository {
             return runCatching {
                 startOnDefaultDisplayWithoutOptions(context, singleIntent)
                 com.example.core.projection.FloatingCockpitOverlayState.markExternalLaunchFromCockpit()
+                onMirroringPhoneBroadcastRequested?.invoke()
                 SplitScreenPairPreferences.recordRecentApp(firstPkg, resolvedFirstName)
                 _lastLaunchStatus.value = "Заменено вместо Кокпита: $resolvedFirstName"
                 true
@@ -1062,6 +1067,7 @@ object CarLifeLauncherRepository {
                 }.getOrDefault(false)
                 if (primaryStarted) {
                     com.example.core.projection.FloatingCockpitOverlayState.markExternalLaunchFromCockpit()
+                    onMirroringPhoneBroadcastRequested?.invoke()
                     _lastLaunchStatus.value = "Samsung Split-Screen: ${primaryApp.label} + $resolvedSecondName"
                     pendingSplitLaunchJob = splitScope.launch {
                         try {
@@ -1100,6 +1106,7 @@ object CarLifeLauncherRepository {
         }
         if (toggled) {
             com.example.core.projection.FloatingCockpitOverlayState.markExternalLaunchFromCockpit()
+            onMirroringPhoneBroadcastRequested?.invoke()
             pendingSplitLaunchJob?.cancel()
             pendingSplitLaunchJob = splitScope.launch {
                 try {
@@ -1118,6 +1125,7 @@ object CarLifeLauncherRepository {
         return runCatching {
             startOnDefaultDisplayWithoutOptions(context, adjacentIntent)
             com.example.core.projection.FloatingCockpitOverlayState.markExternalLaunchFromCockpit()
+            onMirroringPhoneBroadcastRequested?.invoke()
             _lastLaunchStatus.value = "Samsung Split-Screen: ${primaryApp.label} (FLAG_ACTIVITY_LAUNCH_ADJACENT)"
             true
         }.onFailure { err ->
@@ -1175,11 +1183,13 @@ object CarLifeLauncherRepository {
                 }
                 val secondName = resolveAppDisplayName(context, cleanSecond, secondLabel)
                 com.example.core.projection.FloatingCockpitOverlayState.markExternalLaunchFromCockpit()
+                onMirroringPhoneBroadcastRequested?.invoke()
                 _lastLaunchStatus.value = "Samsung Split-Screen: открыто окно $secondName"
                 return true
             }
         }
         if (toggled || alreadySplit) {
+            onMirroringPhoneBroadcastRequested?.invoke()
             _lastLaunchStatus.value = "Стандартный режим разделения экрана Samsung активирован"
             return true
         }
@@ -1275,6 +1285,7 @@ object CarLifeLauncherRepository {
                     onFallbackToPhoneScreen?.invoke()
                     startOnDefaultDisplayWithoutOptions(context, launchIntent)
                     com.example.core.projection.FloatingCockpitOverlayState.markExternalLaunchFromCockpit()
+                    onMirroringPhoneBroadcastRequested?.invoke()
                     val fallbackMsg = "VD #$targetDisplayId отклонён (Permission Denial): ${app.label} запущено на экране телефона"
                     _lastLaunchStatus.value = fallbackMsg
                     showLaunchToast(context, fallbackMsg)
@@ -1297,6 +1308,7 @@ object CarLifeLauncherRepository {
                     onFallbackToPhoneScreen?.invoke()
                     startOnDefaultDisplayWithoutOptions(context, launchIntent)
                     com.example.core.projection.FloatingCockpitOverlayState.markExternalLaunchFromCockpit()
+                    onMirroringPhoneBroadcastRequested?.invoke()
                     val fallbackMsg = "VD #$targetDisplayId недоступен ($vdReason): ${app.label} запущено на экране телефона"
                     _lastLaunchStatus.value = fallbackMsg
                     showLaunchToast(context, fallbackMsg)
@@ -1314,6 +1326,7 @@ object CarLifeLauncherRepository {
         return try {
             startOnDefaultDisplayWithoutOptions(context, launchIntent)
             com.example.core.projection.FloatingCockpitOverlayState.markExternalLaunchFromCockpit()
+            onMirroringPhoneBroadcastRequested?.invoke()
             val modeSuffix = if (currentMode == AppLaunchMode.SCREEN_MIRRORING) {
                 "Зеркалирование экрана (MediaProjection)"
             } else {

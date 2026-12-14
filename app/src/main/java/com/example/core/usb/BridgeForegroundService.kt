@@ -779,6 +779,17 @@ class BridgeForegroundService : Service() {
                         if (!connected && !accessoryMode) {
                             lastPermissionRequestedAccessoryKey = null
                             lastAutoReconnectAttemptMs = -1L
+                            if (::usbTransport.isInitialized && usbTransport.findCarLifeAccessory() == null) {
+                                if (usbTransport.state.value !is UsbTransportState.Disconnected) {
+                                    serviceScope.launch {
+                                        usbTransport.closeSession("USB cable disconnected (USB_STATE)")
+                                    }
+                                }
+                                ensureSessionStateSyncedLocked(-1L)
+                                FloatingCockpitOverlayState.clearExternalLaunchFromCockpit()
+                                syncScreenKeepAliveState(usbConnectedOverride = false, force = true)
+                                syncPhoneFloatingCockpitOverlay()
+                            }
                             return
                         }
                         if (isManualStopRequested) return
@@ -791,6 +802,22 @@ class BridgeForegroundService : Service() {
                             currentState is UsbTransportState.Error
                         ) {
                             triggerAutoReconnectIfAccessoryPresent("USB_STATE connected/accessory")
+                        }
+                    }
+
+                    UsbManager.ACTION_USB_ACCESSORY_DETACHED -> {
+                        if (::usbTransport.isInitialized && usbTransport.findCarLifeAccessory() == null) {
+                            lastPermissionRequestedAccessoryKey = null
+                            lastAutoReconnectAttemptMs = -1L
+                            if (usbTransport.state.value !is UsbTransportState.Disconnected) {
+                                serviceScope.launch {
+                                    usbTransport.closeSession("USB accessory detached")
+                                }
+                            }
+                            ensureSessionStateSyncedLocked(-1L)
+                            FloatingCockpitOverlayState.clearExternalLaunchFromCockpit()
+                            syncScreenKeepAliveState(usbConnectedOverride = false, force = true)
+                            syncPhoneFloatingCockpitOverlay()
                         }
                     }
 
@@ -906,6 +933,7 @@ class BridgeForegroundService : Service() {
             val filter = IntentFilter().apply {
                 addAction(ACTION_SYSTEM_USB_STATE)
                 addAction(UsbManager.ACTION_USB_ACCESSORY_ATTACHED)
+                addAction(UsbManager.ACTION_USB_ACCESSORY_DETACHED)
             }
             ContextCompat.registerReceiver(
                 applicationContext,
@@ -1423,6 +1451,9 @@ class BridgeForegroundService : Service() {
                 CockpitUiStateController.navigateHomeInCockpit()
                 FloatingCockpitOverlayState.requestReturnToCockpit()
                 FloatingCockpitOverlayState.clearExternalLaunchFromCockpit()
+                if (::projectionManager.isInitialized) {
+                    projectionManager.returnToMirroringCockpit()
+                }
                 floatingCockpitOverlay.dismiss()
                 val returnIntent = Intent(applicationContext, MainActivity::class.java).apply {
                     action = MainActivity.ACTION_RETURN_TO_COCKPIT
@@ -1716,6 +1747,9 @@ class BridgeForegroundService : Service() {
                             }
                             if (newState is UsbTransportState.Disconnected) {
                                 FloatingCockpitOverlayState.clearExternalLaunchFromCockpit()
+                                if (::projectionManager.isInitialized) {
+                                    projectionManager.isMirroringPhoneScreenBroadcast = false
+                                }
                             }
                             if ((newState is UsbTransportState.Disconnected ||
                                     (newState is UsbTransportState.Error && newState.recoverable)) &&
@@ -2345,6 +2379,15 @@ class BridgeForegroundService : Service() {
                         requestSyncOnChange = wasReady && usbTransport.state.value is UsbTransportState.Connected
                     )
                 }
+            }
+
+            ACTION_RETURN_TO_COCKPIT -> {
+                CockpitUiStateController.navigateHomeInCockpit()
+                FloatingCockpitOverlayState.clearExternalLaunchFromCockpit()
+                if (::projectionManager.isInitialized) {
+                    projectionManager.returnToMirroringCockpit()
+                }
+                syncPhoneFloatingCockpitOverlay()
             }
 
             ACTION_DISCONNECT_STOP -> {
@@ -3113,6 +3156,7 @@ class BridgeForegroundService : Service() {
         const val ACTION_START_AUDIO_CAPTURE = "com.example.core.usb.action.START_AUDIO_CAPTURE"
         const val ACTION_STOP_AUDIO_CAPTURE = "com.example.core.usb.action.STOP_AUDIO_CAPTURE"
         const val ACTION_UPDATE_SCREEN_KEEP_ALIVE = "com.example.core.usb.action.UPDATE_SCREEN_KEEP_ALIVE"
+        const val ACTION_RETURN_TO_COCKPIT = "com.example.core.usb.action.RETURN_TO_COCKPIT"
         const val ACTION_DISCONNECT_STOP = "com.example.core.usb.action.DISCONNECT_STOP"
         const val ACTION_SYSTEM_USB_STATE = "android.hardware.usb.action.USB_STATE"
         const val HARD_KEY_DEBOUNCE_MS = 250L

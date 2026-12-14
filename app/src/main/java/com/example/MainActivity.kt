@@ -211,6 +211,7 @@ class MainActivity : ComponentActivity() {
                     }
                     cancelPendingAutoStartBroadcast()
                     restoreDefaultWindowCutoutAndBars()
+                    restoreWindowScreenOverridesOnUsbDisconnect()
                     CarLifeShizukuManager.setNoCutoutOverlayEnabledAsync(false)
                     CarLifeShizukuManager.setMirrorDensityOverrideEnabledAsync(false)
                 }
@@ -222,7 +223,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         enableEdgeToEdge()
 
         ThemePreferences.init(this)
@@ -311,13 +311,21 @@ class MainActivity : ComponentActivity() {
                 MediaPlayerController.isYouTubePlayingFallback(mediaState, a11yServiceEnabled = false)
             }
 
-            LaunchedEffect(keepAliveConfig.allowYouTubeRotation, isYouTubeActive) {
+            LaunchedEffect(keepAliveConfig.allowYouTubeRotation, isYouTubeActive, isUsbConnected) {
                 val targetOrientation = ScreenKeepAliveManager.resolveActivityScreenOrientation(
                     config = keepAliveConfig,
                     isYouTubeActive = isYouTubeActive
                 )
                 if (requestedOrientation != targetOrientation) {
                     requestedOrientation = targetOrientation
+                }
+            }
+
+            LaunchedEffect(isUsbConnected) {
+                if (isUsbConnected) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                } else {
+                    restoreWindowScreenOverridesOnUsbDisconnect()
                 }
             }
 
@@ -478,7 +486,7 @@ class MainActivity : ComponentActivity() {
                 this,
                 usbDetachReceiver,
                 IntentFilter(UsbManager.ACTION_USB_ACCESSORY_DETACHED),
-                ContextCompat.RECEIVER_NOT_EXPORTED
+                ContextCompat.RECEIVER_EXPORTED
             )
             usbDetachReceiverRegistered = true
         }
@@ -544,6 +552,31 @@ class MainActivity : ComponentActivity() {
             WindowInsetsControllerCompat(window, window.decorView)
                 .show(WindowInsetsCompat.Type.systemBars())
             isCutoutFillApplied = false
+        }
+    }
+
+    private fun restoreWindowScreenOverridesOnUsbDisconnect() {
+        if (isFinishing || isDestroyed) return
+        runCatching {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            val attrs = window.attributes
+            if (attrs.screenBrightness != WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE) {
+                attrs.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                window.attributes = attrs
+            }
+            val a11yEnabled = CarLifeAccessibilityService.isServiceEnabled.value
+            val isYouTubeActive = if (a11yEnabled) {
+                CarLifeAccessibilityService.isYouTubeForegroundActive.value
+            } else {
+                MediaPlayerController.isYouTubePlayingFallback(a11yServiceEnabled = false)
+            }
+            val targetOrientation = ScreenKeepAliveManager.resolveActivityScreenOrientation(
+                config = ScreenKeepAlivePreferences.config.value,
+                isYouTubeActive = isYouTubeActive
+            )
+            if (requestedOrientation != targetOrientation) {
+                requestedOrientation = targetOrientation
+            }
         }
     }
 
@@ -656,6 +689,12 @@ class MainActivity : ComponentActivity() {
         if (intent?.action == ACTION_RETURN_TO_COCKPIT) {
             CockpitUiStateController.navigateHomeInCockpit()
             FloatingCockpitOverlayState.requestReturnToCockpit()
+            if (BridgeTelemetryBus.runtimeState.value.isServiceRunning) {
+                val serviceReturnIntent = Intent(this, BridgeForegroundService::class.java).apply {
+                    action = BridgeForegroundService.ACTION_RETURN_TO_COCKPIT
+                }
+                safeStartService(this, serviceReturnIntent)
+            }
         }
     }
 

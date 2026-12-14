@@ -316,6 +316,9 @@ class ScreenKeepAliveManager(
 
     private var keepAliveView: View? = null
     private var currentOverlayParams: WindowManager.LayoutParams? = null
+    private var pendingRemoveRunnable: Runnable? = null
+    @Volatile
+    private var isPendingOverlayRemoval: Boolean = false
     private var screenOffCounter: Int = 0
 
     private val _state = MutableStateFlow(
@@ -404,11 +407,11 @@ class ScreenKeepAliveManager(
 
         runOnMain {
             if (!policy.shouldAttachOverlay) {
-                removeOverlayWindowLocked()
+                removeOverlayWindowLocked(immediate = false)
             } else {
                 attachOrUpdateOverlayWindowLocked(policy)
             }
-            val attached = keepAliveView != null
+            val attached = keepAliveView != null && !isPendingOverlayRemoval
             updateStateSnapshot(
                 isScreenOff = !(powerManager?.isInteractive ?: true),
                 hasOverlayPerm = hasOverlayPerm,
@@ -450,7 +453,7 @@ class ScreenKeepAliveManager(
             runCatching { appContext.unregisterReceiver(screenReceiver) }
         }
         runOnMain {
-            removeOverlayWindowLocked()
+            removeOverlayWindowLocked(immediate = true)
             updateStateSnapshot(
                 isScreenOff = !(powerManager?.isInteractive ?: true),
                 overlayActive = false,
@@ -484,6 +487,9 @@ class ScreenKeepAliveManager(
 
     private fun attachOrUpdateOverlayWindowLocked(policy: ScreenOverlayPolicy) {
         val wm = windowManager ?: return
+        pendingRemoveRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingRemoveRunnable = null
+        isPendingOverlayRemoval = false
         val windowType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
         } else {
@@ -504,8 +510,10 @@ class ScreenKeepAliveManager(
         if (existingView != null && existingParams != null) {
             if (existingParams.flags != flags ||
                 existingParams.screenBrightness != policy.targetBrightness ||
-                existingParams.screenOrientation != policy.targetOrientation
+                existingParams.screenOrientation != policy.targetOrientation ||
+                existingParams.alpha != 1.0f
             ) {
+                existingParams.alpha = 1.0f
                 existingParams.flags = flags
                 existingParams.screenBrightness = policy.targetBrightness
                 existingParams.screenOrientation = policy.targetOrientation
@@ -558,44 +566,66 @@ class ScreenKeepAliveManager(
         }
     }
 
-    private fun removeOverlayWindowLocked() {
+    private fun removeOverlayWindowLocked(immediate: Boolean = false) {
         val wm = windowManager ?: return
         val view = keepAliveView ?: return
         val params = currentOverlayParams
-        // Explicitly flush restored brightness & orientation before removal so One UI
-        // snaps back to normal screen brightness & portrait/auto-rotate immediately.
+        pendingRemoveRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingRemoveRunnable = null
+
+        // Reset brightness, keep-screen-on, and orientation FIRST, then allow One UI
+        // WindowManager a brief commit window before detaching the 1x1 overlay.
         if (params != null) {
             params.flags = params.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON.inv()
             params.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
             params.screenOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            params.alpha = 0.0f
             runCatching { wm.updateViewLayout(view, params) }
         }
-        runCatching {
-            wm.removeViewImmediate(view)
-        }.onFailure {
-            runCatching { wm.removeView(view) }
+
+        if (immediate) {
+            isPendingOverlayRemoval = false
+            runCatching { wm.removeViewImmediate(view) }
+                .onFailure { runCatching { wm.removeView(view) } }
+            keepAliveView = null
+            currentOverlayParams = null
+            Log.i(TAG, "Removed 1x1 USB Mirroring overlay — normal brightness and orientation restored")
+            return
         }
-        keepAliveView = null
-        currentOverlayParams = null
-        Log.i(TAG, "Removed 1x1 USB Mirroring overlay — normal brightness and orientation restored")
+
+        isPendingOverlayRemoval = true
+        val removeTask = Runnable {
+            pendingRemoveRunnable = null
+            if (!isPendingOverlayRemoval || keepAliveView !== view) return@Runnable
+            isPendingOverlayRemoval = false
+            runCatching { wm.removeViewImmediate(view) }
+                .onFailure { runCatching { wm.removeView(view) } }
+            if (keepAliveView === view) {
+                keepAliveView = null
+                currentOverlayParams = null
+            }
+            Log.i(TAG, "Removed 1x1 USB Mirroring overlay after reset commit — normal brightness and orientation restored")
+        }
+        pendingRemoveRunnable = removeTask
+        mainHandler.postDelayed(removeTask, RESTORE_COMMIT_DELAY_MS)
     }
 
     private fun updateStateSnapshot(
         isScreenOff: Boolean,
         hasOverlayPerm: Boolean = canDrawOverlaysSafe(),
-        overlayActive: Boolean = keepAliveView != null &&
+        overlayActive: Boolean = (keepAliveView != null && !isPendingOverlayRemoval) &&
             isUsbConnected &&
             isMirroringMode &&
             ScreenKeepAlivePreferences.config.value.keepScreenAwakeOverlay,
-        dimActive: Boolean = keepAliveView != null &&
+        dimActive: Boolean = (keepAliveView != null && !isPendingOverlayRemoval) &&
             isUsbConnected &&
             isMirroringMode &&
             ScreenKeepAlivePreferences.config.value.dimPhoneScreenDuringMirroring,
-        rotateLeftActive: Boolean = keepAliveView != null &&
+        rotateLeftActive: Boolean = (keepAliveView != null && !isPendingOverlayRemoval) &&
             isUsbConnected &&
             isMirroringMode &&
             ScreenKeepAlivePreferences.config.value.autoRotateLeftOnUsb,
-        youtubeRotationActive: Boolean = keepAliveView != null &&
+        youtubeRotationActive: Boolean = (keepAliveView != null && !isPendingOverlayRemoval) &&
             isServiceSessionActive &&
             isYouTubeForeground &&
             ScreenKeepAlivePreferences.config.value.allowYouTubeRotation
@@ -657,6 +687,7 @@ class ScreenKeepAliveManager(
     companion object {
         private const val TAG = "ScreenKeepAliveMgr"
         const val MIN_OLED_BRIGHTNESS = 0.01f
+        private const val RESTORE_COMMIT_DELAY_MS = 120L
 
         @VisibleForTesting
         internal fun computeOverlayPolicy(

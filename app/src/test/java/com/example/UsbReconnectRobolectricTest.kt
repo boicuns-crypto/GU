@@ -447,4 +447,87 @@ class UsbReconnectRobolectricTest {
             parcel.recycle()
         }
     }
+
+    @Test
+    fun `usbDisconnect resets ScreenKeepAliveManager overrides and clears MainActivity keepScreenOn brightness and orientation`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val keepAliveMgr = com.example.core.projection.ScreenKeepAliveManager(context)
+        com.example.core.projection.ScreenKeepAlivePreferences.updateConfig(context) {
+            it.copy(
+                keepScreenAwakeOverlay = true,
+                dimPhoneScreenDuringMirroring = true,
+                autoRotateLeftOnUsb = true
+            )
+        }
+
+        val activityController = Robolectric.buildActivity(MainActivity::class.java).create().start().resume()
+        val activity = activityController.get()
+        try {
+            // Simulate active USB connection with brightness and orientation overrides on activity window
+            BridgeTelemetryBus.updateState {
+                it.copy(
+                    transportState = UsbTransportState.Connected(
+                        accessory = com.example.core.usb.UsbAccessoryInfo.from(createFakeCarLifeAccessory()),
+                        fdNumber = 42,
+                        connectedAtEpochMs = System.currentTimeMillis()
+                    )
+                )
+            }
+            activity.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            activity.window.attributes = activity.window.attributes.apply {
+                screenBrightness = 0.01f
+            }
+            activity.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+
+            keepAliveMgr.start(
+                isSessionActive = true,
+                isUsbConnected = true,
+                isMirroringMode = true
+            )
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+            // Simulate physical USB cable unplug (USB_STATE disconnected + ACTION_USB_ACCESSORY_DETACHED)
+            FakeReconnectUsbManagerShadow.accessories = emptyList()
+            BridgeTelemetryBus.updateState {
+                it.copy(transportState = UsbTransportState.Disconnected)
+            }
+            keepAliveMgr.updateSessionState(
+                isSessionActive = true,
+                isUsbConnected = false,
+                isMirroringMode = true
+            )
+            context.sendBroadcast(Intent(UsbManager.ACTION_USB_ACCESSORY_DETACHED))
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+            val kaState = keepAliveMgr.state.value
+            assertFalse("KeepAwake overlay flag must clear on USB disconnect", kaState.isKeepAwakeOverlayActive)
+            assertFalse("Dimming flag must clear on USB disconnect", kaState.isDimmingActive)
+            assertFalse("AutoRotateLeft flag must clear on USB disconnect", kaState.isAutoRotateLeftActive)
+
+            val flags = activity.window.attributes.flags
+            assertEquals(
+                "FLAG_KEEP_SCREEN_ON must be cleared after USB disconnect",
+                0,
+                flags and android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+            )
+            assertEquals(
+                "screenBrightness must reset to BRIGHTNESS_OVERRIDE_NONE after USB disconnect",
+                android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE,
+                activity.window.attributes.screenBrightness,
+                0.001f
+            )
+            assertEquals(
+                "requestedOrientation must reset to UNSPECIFIED after USB disconnect",
+                android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED,
+                activity.requestedOrientation
+            )
+        } finally {
+            keepAliveMgr.stop()
+            com.example.core.projection.ScreenKeepAlivePreferences.clear(context)
+            BridgeTelemetryBus.updateState {
+                it.copy(transportState = UsbTransportState.Disconnected)
+            }
+            activityController.pause().destroy()
+        }
+    }
 }

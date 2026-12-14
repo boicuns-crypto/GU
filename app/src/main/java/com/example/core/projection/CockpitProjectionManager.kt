@@ -477,6 +477,14 @@ class CockpitProjectionManager(
         private set
 
     /**
+     * In [AppMode.MIRRORING], defaults to `false` so the Head Unit shows the full [CockpitPresentation] app;
+     * switches to `true` when launching an app or split-screen pair to broadcast `Display.DEFAULT_DISPLAY`.
+     */
+    @Volatile
+    var isMirroringPhoneScreenBroadcast: Boolean = false
+        internal set
+
+    /**
      * Android 14–16 FGS gate: must be `true` (set by `BridgeForegroundService.promoteToForeground()`)
      * before consuming the single-use `resultData` Intent in `getMediaProjection(...)`.
      * Defaults to `true` for standalone unit tests; `BridgeForegroundService` initializes it to `false`
@@ -494,7 +502,7 @@ class CockpitProjectionManager(
         override fun onDisplayRemoved(displayId: Int) = Unit
         override fun onDisplayChanged(displayId: Int) {
             if (displayId != Display.DEFAULT_DISPLAY || appMode != AppMode.MIRRORING) return
-            refreshPhysicalScreenOrientation(requestSyncOnChange = true)
+            refreshPhysicalScreenOrientation(requestSyncOnChange = isMirroringPhoneScreenBroadcast)
         }
     }
 
@@ -519,7 +527,13 @@ class CockpitProjectionManager(
         refreshPhysicalScreenOrientation(requestSyncOnChange = requestSyncOnChange)
     }
 
+    private fun isMirroringCockpitActive(): Boolean =
+        appMode == AppMode.MIRRORING && !isMirroringPhoneScreenBroadcast
+
     private fun activeMirrorScaleMode(): MirrorVideoScaleMode {
+        if (isMirroringCockpitActive()) {
+            return MirrorVideoScaleMode.FIT_NATIVE
+        }
         val scaler = fullScreenGlScaler
         if (scaler == null || !scaler.isInitialized) return MirrorVideoScaleMode.FIT_NATIVE
         return FullScreenMirrorGlScaler.scaleModeForForce16by9(
@@ -550,9 +564,7 @@ class CockpitProjectionManager(
             newTargetHeight = currentStats.height.coerceAtLeast(1),
             newPhoneWidth = currentSize.first,
             newPhoneHeight = currentSize.second,
-            newScaleMode = FullScreenMirrorGlScaler.scaleModeForForce16by9(
-                CarLifeUiLayoutPreferences.config.value.force16by9Format
-            )
+            newScaleMode = activeMirrorScaleMode()
         )
         if (prev != currentSize) {
             lastKnownScreenSize = currentSize
@@ -602,7 +614,21 @@ class CockpitProjectionManager(
         }
         CarLifeLauncherRepository.onFallbackToPhoneScreen = {
             if (_stats.value.usingMediaProjection && appMode == AppMode.MIRRORING) {
-                dismissPresentationSafely()
+                mainHandler.post {
+                    beginMirroringPhoneScreenBroadcast()
+                }
+            }
+        }
+        CarLifeLauncherRepository.onMirroringPhoneBroadcastRequested = {
+            if (appMode == AppMode.MIRRORING && (!isMirroringPhoneScreenBroadcast || cockpitPresentation != null)) {
+                if (Looper.myLooper() == Looper.getMainLooper()) {
+                    beginMirroringPhoneScreenBroadcast()
+                } else {
+                    isMirroringPhoneScreenBroadcast = true
+                    mainHandler.post {
+                        beginMirroringPhoneScreenBroadcast()
+                    }
+                }
             }
         }
         CarLifeLauncherRepository.onShizukuAppLaunchedOnVirtualDisplay = {
@@ -625,12 +651,130 @@ class CockpitProjectionManager(
         }
     }
 
+    /**
+     * Switches an active [AppMode.MIRRORING] session from [CockpitPresentation] into live
+     * smartphone screen broadcasting (`Display.DEFAULT_DISPLAY`) without tearing down the
+     * `VirtualDisplay` or `MediaProjection` token.
+     */
+    fun beginMirroringPhoneScreenBroadcast(): Boolean {
+        if (appMode != AppMode.MIRRORING) return false
+        isMirroringPhoneScreenBroadcast = true
+        presentationRefreshJob?.cancel()
+        presentationRefreshJob = null
+        dismissPresentationSafely()
+        resetTouchState()
+        val force16by9 = CarLifeUiLayoutPreferences.config.value.force16by9Format
+        syncMirroringScaleConfig(force16by9)
+        _stats.update { current ->
+            val vdId = virtualDisplay?.display?.displayId ?: current.virtualDisplayId
+            val dpi = virtualDisplayDpi.takeIf { it > 0 } ?: current.virtualDisplayDpi
+            current.copy(
+                activeCockpitWidget = "Зеркалирование экрана активно (${current.width}×${current.height} @ ${current.fps}fps, ${dpi}dpi)",
+                statusMessage = "Трансляция экрана телефона (MediaProjection): ${current.width}×${current.height} @ ${current.bitRateKbps} кбит/с (VD #$vdId)"
+            )
+        }
+        fullScreenGlScaler?.requestRedrawLastFrame()
+        if (isVideoChannelReadyForStreaming && isEncoding.get()) {
+            requestInstantIdrKeyFrame()
+        }
+        return true
+    }
+
+    /**
+     * Returns an active [AppMode.MIRRORING] session from smartphone screen broadcast back to
+     * the full [CockpitPresentation] app on the existing `VirtualDisplay`.
+     */
+    fun returnToMirroringCockpit(): Boolean {
+        if (appMode != AppMode.MIRRORING) return false
+        CockpitUiStateController.navigateHomeInCockpit()
+        isMirroringPhoneScreenBroadcast = false
+        resetTouchState()
+        val display = virtualDisplay?.display
+        val st = _stats.value
+        if (display != null && display.isValid && st.usingMediaProjection) {
+            externalScope.launch(Dispatchers.Main.immediate) {
+                val safeW = st.width.coerceAtLeast(DEFAULT_WIDTH)
+                val safeH = st.height.coerceAtLeast(DEFAULT_HEIGHT)
+                val attached = ensureMirroringCockpitPresentationAttached(
+                    createdDisplay = display,
+                    safeWidth = safeW,
+                    safeHeight = safeH
+                )
+                if (attached) {
+                    startPresentationRefreshLoop()
+                    syncMirroringScaleConfig(CarLifeUiLayoutPreferences.config.value.force16by9Format)
+                    _stats.update { current ->
+                        current.copy(
+                            activeCockpitWidget = "Кокпит активен в режиме зеркалирования (VD #${display.displayId})",
+                            statusMessage = "Кокпит (Зеркалирование, VD #${display.displayId}): ${current.width}×${current.height}"
+                        )
+                    }
+                    fullScreenGlScaler?.requestRedrawLastFrame()
+                    if (isVideoChannelReadyForStreaming && isEncoding.get()) {
+                        requestInstantIdrKeyFrame()
+                    }
+                } else {
+                    isMirroringPhoneScreenBroadcast = true
+                    syncMirroringScaleConfig(CarLifeUiLayoutPreferences.config.value.force16by9Format)
+                }
+            }
+        } else {
+            syncMirroringScaleConfig(CarLifeUiLayoutPreferences.config.value.force16by9Format)
+        }
+        return true
+    }
+
+    private suspend fun ensureMirroringCockpitPresentationAttached(
+        createdDisplay: Display,
+        safeWidth: Int,
+        safeHeight: Int
+    ): Boolean {
+        if (cockpitPresentation != null &&
+            cockpitPresentation?.display?.displayId == createdDisplay.displayId &&
+            cockpitPresentation?.targetWidth == safeWidth &&
+            cockpitPresentation?.targetHeight == safeHeight
+        ) {
+            withContext(Dispatchers.Main.immediate) {
+                runCatching { cockpitPresentation?.show() }
+                cockpitPresentation?.window?.decorView?.requestLayout()
+                cockpitPresentation?.window?.decorView?.postInvalidate()
+            }
+            return true
+        }
+        return runCatching {
+            dismissPresentationSafelySuspend()
+            val presentation = showPresentationWithRetry(
+                display = createdDisplay,
+                targetWidth = safeWidth,
+                targetHeight = safeHeight
+            )
+            withContext(Dispatchers.Main.immediate) {
+                shizukuLeftPanelOverlay?.dismiss()
+                floatingCockpitVdOverlay?.dismiss()
+                isShizukuLauncherGridVisible = true
+                cockpitPresentation = presentation
+                presentation.window?.decorView?.postInvalidate()
+            }
+            true
+        }.onFailure { e ->
+            Log.w(TAG, "Mirroring CockpitPresentation attach skipped: ${e.message}")
+        }.getOrDefault(false)
+    }
+
     private fun syncMirroringScaleConfig(force16by9Format: Boolean) {
         val st = _stats.value
-        val (phoneW, phoneH) = lastKnownScreenSize
-            ?: (CarLifeAccessibilityService.instance?.getPhysicalScreenSize()
-                ?: CarLifeAccessibilityService.computePhysicalScreenSize(appContext))
-        val targetScaleMode = FullScreenMirrorGlScaler.scaleModeForForce16by9(force16by9Format)
+        val targetScaleMode = if (isMirroringCockpitActive()) {
+            MirrorVideoScaleMode.FIT_NATIVE
+        } else {
+            FullScreenMirrorGlScaler.scaleModeForForce16by9(force16by9Format)
+        }
+        val (phoneW, phoneH) = if (isMirroringCockpitActive()) {
+            st.width.coerceAtLeast(DEFAULT_WIDTH) to st.height.coerceAtLeast(DEFAULT_HEIGHT)
+        } else {
+            lastKnownScreenSize
+                ?: (CarLifeAccessibilityService.instance?.getPhysicalScreenSize()
+                    ?: CarLifeAccessibilityService.computePhysicalScreenSize(appContext))
+        }
         fullScreenGlScaler?.updateGeometry(
             newTargetWidth = st.width.coerceAtLeast(1),
             newTargetHeight = st.height.coerceAtLeast(1),
@@ -638,11 +782,12 @@ class CockpitProjectionManager(
             newPhoneHeight = phoneH,
             newScaleMode = targetScaleMode
         )
-        val fitRect = computeMirrorContentRect(
+        val fitRect = FullScreenMirrorGlScaler.computeActiveContentRect(
             encWidth = st.width.coerceAtLeast(1),
             encHeight = st.height.coerceAtLeast(1),
             screenWidth = phoneW,
-            screenHeight = phoneH
+            screenHeight = phoneH,
+            scaleMode = targetScaleMode
         )
         _stats.update { current ->
             current.copy(
@@ -782,7 +927,10 @@ class CockpitProjectionManager(
     fun setAppLaunchMode(mode: AppLaunchMode) {
         appLaunchMode = mode
         CarLifeLauncherRepository.setAppLaunchMode(mode)
-        if (mode == AppLaunchMode.SCREEN_MIRRORING && appMode == AppMode.MIRRORING) {
+        if (mode == AppLaunchMode.SCREEN_MIRRORING &&
+            appMode == AppMode.MIRRORING &&
+            isMirroringPhoneScreenBroadcast
+        ) {
             dismissPresentationSafely()
         }
     }
@@ -1135,6 +1283,7 @@ class CockpitProjectionManager(
         videoSourceMode = sourceMode
 
         if (modeChanged) {
+            isMirroringPhoneScreenBroadcast = false
             // Stop previous video source (encoder, canvas feeder, presentation, old VirtualDisplay)
             // cleanly when switching modes while keeping MediaProjection token intact.
             stopVideoSourceLocked(stopMediaProjection = false, updateStatus = false)
@@ -1189,8 +1338,10 @@ class CockpitProjectionManager(
             virtualDisplayDpi = 0
             virtualDisplayIsMirrorOnly = false
             virtualDisplayFlags = 0
-        } else if (targetAppMode == AppMode.MIRRORING || sourceMode == VideoSourceMode.SCREEN_MIRRORING) {
-            // Screen Mirroring mode: Strictly FORBIDDEN to create/show CockpitPresentation even on MediaProjection errors.
+        } else if ((targetAppMode == AppMode.MIRRORING || sourceMode == VideoSourceMode.SCREEN_MIRRORING) &&
+            isMirroringPhoneScreenBroadcast
+        ) {
+            // Phone screen broadcast active in Mirroring mode: keep CockpitPresentation dismissed so AUTO_MIRROR shows phone screen.
             dismissPresentationSafely()
             presentationRefreshJob?.cancel()
             presentationRefreshJob = null
@@ -1200,7 +1351,10 @@ class CockpitProjectionManager(
             sourceMode == VideoSourceMode.SCREEN_MIRRORING || sourceMode == VideoSourceMode.VIRTUAL_DISPLAY
         val wantMirrorOnlyFlags = targetAppMode == AppMode.MIRRORING || sourceMode == VideoSourceMode.SCREEN_MIRRORING
         val targetVdFlags = when {
-            wantMirrorOnlyFlags -> DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR
+            wantMirrorOnlyFlags ->
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR or
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION
             targetAppMode == AppMode.SHIZUKU_COCKPIT ->
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or
                     DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION or
@@ -1300,7 +1454,11 @@ class CockpitProjectionManager(
 
                 var virtualDisplayTargetSurface: Surface = inputSurface
                 if (wantMirrorOnlyFlags) {
-                    val glScaleMode = FullScreenMirrorGlScaler.scaleModeForForce16by9(layoutCfg.force16by9Format)
+                    val glScaleMode = if (targetAppMode == AppMode.MIRRORING && !isMirroringPhoneScreenBroadcast) {
+                        MirrorVideoScaleMode.FIT_NATIVE
+                    } else {
+                        FullScreenMirrorGlScaler.scaleModeForForce16by9(layoutCfg.force16by9Format)
+                    }
                     val scaler = FullScreenMirrorGlScaler(
                         encoderOutputSurface = inputSurface,
                         initialWidth = safeWidth,
@@ -1436,6 +1594,19 @@ class CockpitProjectionManager(
                                                 null,
                                                 mainHandler
                                             )
+                                        } else if (wantMirrorOnlyFlags) {
+                                            createdFlags = DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR
+                                            isMirroringPhoneScreenBroadcast = true
+                                            mp.createVirtualDisplay(
+                                                VIRTUAL_DISPLAY_NAME,
+                                                safeWidth,
+                                                safeHeight,
+                                                effectiveDpi,
+                                                createdFlags,
+                                                virtualDisplayTargetSurface,
+                                                null,
+                                                mainHandler
+                                            )
                                         } else {
                                             throw firstErr
                                         }
@@ -1496,10 +1667,11 @@ class CockpitProjectionManager(
                     val createdDisplay = currentVDisplay.display
                     awaitDisplayRegistered(createdDisplay.displayId)
 
-                    // Strictly attach CockpitPresentation in COCKPIT / SHIZUKU_COCKPIT mode, and NEVER in MIRRORING mode
+                    // Attach CockpitPresentation by default even in MIRRORING mode; suppress only when
+                    // actively broadcasting the smartphone screen (after launching an app or split pair).
                     val shouldSuppressPresentation =
-                        targetAppMode == AppMode.MIRRORING ||
-                            sourceMode == VideoSourceMode.SCREEN_MIRRORING
+                        (targetAppMode == AppMode.MIRRORING && isMirroringPhoneScreenBroadcast) ||
+                            (sourceMode == VideoSourceMode.CANVAS_TEST_CARD)
 
                     if (shouldSuppressPresentation) {
                         dismissPresentationSafely()
@@ -1524,6 +1696,10 @@ class CockpitProjectionManager(
                                 presentation.window?.decorView?.postInvalidate()
                             }
                         }.onFailure { e ->
+                            if (targetAppMode == AppMode.MIRRORING) {
+                                isMirroringPhoneScreenBroadcast = true
+                                syncMirroringScaleConfig(layoutCfg.force16by9Format)
+                            }
                             Log.w(TAG, "Presentation overlay skipped (MediaProjection Auto-Mirror still active): ${e.message}")
                         }
                     } else {
@@ -1536,7 +1712,7 @@ class CockpitProjectionManager(
                     mediaProjection = activeMp
                     virtualDisplay = vDisplay
 
-                    if (!shouldSuppressPresentation) {
+                    if (!shouldSuppressPresentation && cockpitPresentation != null) {
                         // Periodically invalidate CockpitPresentation so VirtualDisplay continuously feeds MediaCodec
                         startPresentationRefreshLoop()
                     } else {
@@ -1553,11 +1729,13 @@ class CockpitProjectionManager(
 
                     val (livePhoneW, livePhoneH) = CarLifeAccessibilityService.instance?.getPhysicalScreenSize()
                         ?: CarLifeAccessibilityService.computePhysicalScreenSize(appContext)
+                    val isMirroringCockpitShown =
+                        targetAppMode == AppMode.MIRRORING && !isMirroringPhoneScreenBroadcast && cockpitPresentation != null
                     val fitRect = computeMirrorContentRect(
                         encWidth = safeWidth,
                         encHeight = safeHeight,
-                        screenWidth = livePhoneW,
-                        screenHeight = livePhoneH
+                        screenWidth = if (isMirroringCockpitShown) safeWidth else livePhoneW,
+                        screenHeight = if (isMirroringCockpitShown) safeHeight else livePhoneH
                     )
 
                     _stats.update {
@@ -1585,6 +1763,8 @@ class CockpitProjectionManager(
                             bitRateMbps = (safeBitRate / 1_000_000).coerceAtLeast(1),
                             bitRateKbps = safeBitRate / 1_000,
                             activeCockpitWidget = when {
+                                isMirroringCockpitShown ->
+                                    "Кокпит активен в режиме зеркалирования (VD #${createdDisplay.displayId}, $safeWidth×$safeHeight)"
                                 wantMirrorOnlyFlags ->
                                     "Зеркалирование экрана активно ($safeWidth×$safeHeight @ ${safeFps}fps, ${effectiveDpi}dpi)"
                                 targetAppMode == AppMode.SHIZUKU_COCKPIT ->
@@ -1593,6 +1773,8 @@ class CockpitProjectionManager(
                                     "Кокпит активен на VD #${createdDisplay.displayId} ($safeWidth×$safeHeight)"
                             },
                             statusMessage = when {
+                                isMirroringCockpitShown ->
+                                    "Кокпит (Зеркалирование, VD #${createdDisplay.displayId}): $safeWidth×$safeHeight @ ${safeBitRate / 1000} кбит/с"
                                 wantMirrorOnlyFlags ->
                                     "Зеркалирование экрана (MediaProjection): $safeWidth×$safeHeight @ ${safeBitRate / 1000} кбит/с, ${safeFps}fps, ${effectiveDpi}dpi"
                                 targetAppMode == AppMode.SHIZUKU_COCKPIT ->
@@ -2467,7 +2649,7 @@ class CockpitProjectionManager(
         val frameY = ((packet.rawY.toFloat() / touchBaseH) * encHeight.toFloat()).coerceIn(0f, encHeight.toFloat())
 
         return withContext(Dispatchers.Main.immediate) {
-            if (appMode == AppMode.MIRRORING) {
+            if (appMode == AppMode.MIRRORING && (isMirroringPhoneScreenBroadcast || cockpitPresentation == null)) {
                 val a11yService = CarLifeAccessibilityService.instance
                 val cachedSize = lastKnownScreenSize
                 val (screenW, screenH) = if (cachedSize != null && packet.androidAction != MotionEvent.ACTION_DOWN) {
@@ -2978,7 +3160,24 @@ class CockpitProjectionManager(
                             true
                         }
                         AppMode.MIRRORING -> {
-                            CarLifeLauncherRepository.launchPreferredNavigatorOnDefaultDisplay(appContext)
+                            if (isMirroringPhoneScreenBroadcast || cockpitPresentation == null) {
+                                val launched = CarLifeLauncherRepository.launchPreferredNavigatorOnDefaultDisplay(appContext)
+                                if (launched) {
+                                    true
+                                } else {
+                                    returnToMirroringCockpit()
+                                    CockpitUiStateController.showMap()
+                                    true
+                                }
+                            } else {
+                                val launched = CarLifeLauncherRepository.launchPreferredNavigatorOnDefaultDisplay(appContext)
+                                if (!launched) {
+                                    CockpitUiStateController.showMap()
+                                    runCatching { cockpitPresentation?.show() }
+                                    cockpitPresentation?.window?.decorView?.postInvalidate()
+                                }
+                                true
+                            }
                         }
                     }
                     _stats.update {
@@ -2991,11 +3190,21 @@ class CockpitProjectionManager(
                 SteeringWheelAction.HOME -> {
                     return@withContext when (appMode) {
                         AppMode.MIRRORING -> {
-                            val ok = CarLifeAccessibilityService.instance?.performHomeAction() == true
-                            _stats.update {
-                                it.copy(statusMessage = "Mirror HardKey -> HOME (KeyCode=${KeyEvent.KEYCODE_HOME})")
+                            if (!isMirroringPhoneScreenBroadcast && cockpitPresentation != null) {
+                                CockpitUiStateController.navigateHomeInCockpit()
+                                runCatching { cockpitPresentation?.show() }
+                                cockpitPresentation?.window?.decorView?.postInvalidate()
+                                _stats.update {
+                                    it.copy(statusMessage = "Mirror Cockpit HardKey -> Домой (сетка приложений)")
+                                }
+                                true
+                            } else {
+                                val ok = CarLifeAccessibilityService.instance?.performHomeAction() == true
+                                _stats.update {
+                                    it.copy(statusMessage = "Mirror HardKey -> HOME (KeyCode=${KeyEvent.KEYCODE_HOME})")
+                                }
+                                ok
                             }
-                            ok
                         }
                         AppMode.SHIZUKU_COCKPIT -> {
                             val vDisplayId = virtualDisplay?.display?.displayId ?: _stats.value.virtualDisplayId
@@ -3022,11 +3231,19 @@ class CockpitProjectionManager(
                 SteeringWheelAction.BACK -> {
                     return@withContext when (appMode) {
                         AppMode.MIRRORING -> {
-                            val ok = CarLifeAccessibilityService.instance?.performBackAction() == true
-                            _stats.update {
-                                it.copy(statusMessage = "Mirror HardKey -> BACK (GLOBAL_ACTION_BACK)")
+                            if (!isMirroringPhoneScreenBroadcast && cockpitPresentation != null) {
+                                val handledInCockpit = CockpitUiStateController.navigateBackInCockpit()
+                                _stats.update {
+                                    it.copy(statusMessage = "Mirror Cockpit HardKey -> Назад")
+                                }
+                                handledInCockpit || true
+                            } else {
+                                val ok = CarLifeAccessibilityService.instance?.performBackAction() == true
+                                _stats.update {
+                                    it.copy(statusMessage = "Mirror HardKey -> BACK (GLOBAL_ACTION_BACK)")
+                                }
+                                ok
                             }
-                            ok
                         }
                         AppMode.SHIZUKU_COCKPIT -> {
                             val vDisplayId = virtualDisplay?.display?.displayId ?: _stats.value.virtualDisplayId

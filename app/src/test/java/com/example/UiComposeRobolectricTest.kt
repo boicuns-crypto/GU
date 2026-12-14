@@ -15,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -302,7 +303,7 @@ class UiComposeRobolectricTest {
     }
 
     @Test
-    fun `floatingCockpitPill displays label and triggers click callback`() {
+    fun `floatingCockpitPill renders compact icon without label and triggers click callback`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         composeRule.mainClock.autoAdvance = false
@@ -318,8 +319,16 @@ class UiComposeRobolectricTest {
             }
             composeRule.mainClock.advanceTimeBy(150L)
 
-            composeRule.onNodeWithTag("floating_cockpit_return_button").assertIsDisplayed().performClick()
-            composeRule.onNodeWithText("Кокпит").assertIsDisplayed()
+            val buttonNode = composeRule.onNodeWithTag("floating_cockpit_return_button")
+                .assertIsDisplayed()
+            val bounds = buttonNode.fetchSemanticsNode().boundsInRoot
+            val expectedPx = 48f * context.resources.displayMetrics.density
+            assertEquals(expectedPx, bounds.width, 2f)
+            assertEquals(expectedPx, bounds.height, 2f)
+
+            composeRule.onNodeWithContentDescription("Вернуться в Кокпит", useUnmergedTree = true).assertIsDisplayed()
+            composeRule.onNodeWithText("Кокпит").assertDoesNotExist()
+            buttonNode.performClick()
             assertEquals(1, clicks)
         } finally {
             CarLifeUiLayoutPreferences.clear(context)
