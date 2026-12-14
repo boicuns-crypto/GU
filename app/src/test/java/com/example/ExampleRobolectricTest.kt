@@ -4047,4 +4047,122 @@ class ExampleRobolectricTest {
       CarLifeLauncherRepository.samsungSplitEnv = previousEnv
     }
   }
+
+  @Test
+  fun `accessibility split menu labels exclude unsupported warnings and score Recents task icon accurately`() {
+    assertTrue(CarLifeAccessibilityService.isSplitScreenMenuActionLabel("Открыть в режиме разделённого экрана"))
+    assertTrue(CarLifeAccessibilityService.isSplitScreenMenuActionLabel("Разделить экран"))
+    assertTrue(CarLifeAccessibilityService.isSplitScreenMenuActionLabel("Open in split screen view"))
+    assertFalse(CarLifeAccessibilityService.isSplitScreenMenuActionLabel("Приложение не поддерживается в режиме разделённого экрана"))
+    assertFalse(CarLifeAccessibilityService.isSplitScreenMenuActionLabel("App doesn't support split screen"))
+
+    // Docked split bounds detection (landscape half vs full-screen vs floating PiP)
+    assertTrue(
+      CarLifeAccessibilityService.isDockedSplitWindowBounds(
+        bounds = android.graphics.Rect(0, 0, 1170, 1080),
+        screenWidth = 2340,
+        screenHeight = 1080
+      )
+    )
+    assertFalse(
+      CarLifeAccessibilityService.isDockedSplitWindowBounds(
+        bounds = android.graphics.Rect(0, 0, 2340, 1080),
+        screenWidth = 2340,
+        screenHeight = 1080
+      )
+    )
+    assertFalse(
+      CarLifeAccessibilityService.isDockedSplitWindowBounds(
+        bounds = android.graphics.Rect(1400, 600, 1900, 900),
+        screenWidth = 2340,
+        screenHeight = 1080
+      )
+    )
+
+    // Recents icon scoring skips dock / clear-all controls and picks centered labeled task icon
+    val clearAllScore = CarLifeAccessibilityService.scoreRecentsTaskIconNode(
+      viewId = "com.sec.android.app.launcher:id/clear_all_button",
+      text = "Закрыть все",
+      desc = null,
+      isClickable = true,
+      centerX = 540,
+      centerY = 1800,
+      screenWidth = 1080,
+      screenHeight = 2340,
+      targetLabel = "Яндекс Карты"
+    )
+    val dockIconScore = CarLifeAccessibilityService.scoreRecentsTaskIconNode(
+      viewId = "com.sec.android.app.launcher:id/icon",
+      text = "Chrome",
+      desc = null,
+      isClickable = true,
+      centerX = 540,
+      centerY = 2050,
+      screenWidth = 1080,
+      screenHeight = 2340,
+      targetLabel = "Яндекс Карты"
+    )
+    val centeredTaskIconScore = CarLifeAccessibilityService.scoreRecentsTaskIconNode(
+      viewId = "com.sec.android.app.launcher:id/icon",
+      text = null,
+      desc = "Яндекс Карты",
+      isClickable = true,
+      centerX = 540,
+      centerY = 520,
+      screenWidth = 1080,
+      screenHeight = 2340,
+      targetLabel = "Яндекс Карты"
+    )
+    assertEquals(Int.MIN_VALUE, clearAllScore)
+    assertEquals(Int.MIN_VALUE, dockIconScore)
+    assertTrue(centeredTaskIconScore > 1500)
+  }
+
+  @Test
+  fun `shizuku extractTaskIdForPackage parses Android 14-16 dumpsys activity activities across displays`() {
+    val dumpsysOutput = """
+      ACTIVITY MANAGER ACTIVITIES (dumpsys activity activities)
+      Display #0 (activities from top to bottom):
+        * Task{a1b2c3d #42 type=standard A=10201:ru.yandex.yandexmaps U=0 visible=true}
+          Hist #0: ActivityRecord{111 u0 ru.yandex.yandexmaps/.MapsActivity t42}
+
+      Display #3 (activities from top to bottom):
+        * Task{f9e8d7c #78 type=standard A=10315:ru.vk.music U=0 visible=true}
+          Hist #0: ActivityRecord{222 u0 ru.vk.music/.MainActivity t78}
+        * Task{5566778 #79 type=standard A=10201:ru.yandex.yandexmaps U=0 visible=true}
+          Hist #0: ActivityRecord{333 u0 ru.yandex.yandexmaps/.MapsActivity t79}
+    """.trimIndent()
+
+    assertEquals(
+      42,
+      com.example.core.shizuku.CarLifeShizukuService.extractTaskIdForPackage(
+        stackDump = dumpsysOutput,
+        packageName = "ru.yandex.yandexmaps",
+        displayId = 0
+      )
+    )
+    assertEquals(
+      79,
+      com.example.core.shizuku.CarLifeShizukuService.extractTaskIdForPackage(
+        stackDump = dumpsysOutput,
+        packageName = "ru.yandex.yandexmaps",
+        displayId = 3
+      )
+    )
+    assertEquals(
+      78,
+      com.example.core.shizuku.CarLifeShizukuService.extractTaskIdForPackage(
+        stackDump = dumpsysOutput,
+        packageName = "ru.vk.music",
+        displayId = 3
+      )
+    )
+    assertNull(
+      com.example.core.shizuku.CarLifeShizukuService.extractTaskIdForPackage(
+        stackDump = dumpsysOutput,
+        packageName = "ru.vk.music",
+        displayId = 0
+      )
+    )
+  }
 }

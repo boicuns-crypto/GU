@@ -156,14 +156,29 @@ class CarLifeShizukuService : ICarLifeShizukuService.Stub {
         bottom: Int
     ) {
         runCatching {
-            val dump = execShellCommandDetailed(arrayOf("am", "stack", "list"))
-            val taskId = extractTaskIdForPackage(dump.stdout, packageName, displayId) ?: return
+            var taskId: Int? = null
+            for (attempt in 0 until 3) {
+                for (cmd in arrayOf(
+                    arrayOf("am", "stack", "list"),
+                    arrayOf("cmd", "activity", "stack", "list"),
+                    arrayOf("dumpsys", "activity", "activities")
+                )) {
+                    val dump = execShellCommandDetailed(cmd)
+                    taskId = extractTaskIdForPackage(dump.stdout, packageName, displayId)
+                    if (taskId != null) break
+                }
+                if (taskId != null) break
+                if (attempt < 2) {
+                    runCatching { Thread.sleep(120L) }
+                }
+            }
+            val resolvedTaskId = taskId ?: return
             execShellCommandDetailed(
                 arrayOf(
                     "am",
                     "task",
                     "resize",
-                    taskId.toString(),
+                    resolvedTaskId.toString(),
                     left.toString(),
                     top.toString(),
                     right.toString(),
@@ -395,16 +410,35 @@ class CarLifeShizukuService : ICarLifeShizukuService.Stub {
             displayId: Int
         ): Int? {
             if (stackDump.isBlank() || packageName.isBlank()) return null
-            val taskIdRegex = Regex("""taskId=(\d+)""")
+            val legacyTaskIdRegex = Regex("""taskId=(\d+)""")
+            val dumpsysDisplayRegex = Regex("""Display\s+#(\d+)""")
+            val dumpsysTaskRegex = Regex("""Task\{[0-9a-fA-F]+\s+#(\d+)""")
             var inTargetDisplay = false
+            var currentDumpsysTaskId: Int? = null
             for (line in stackDump.lineSequence()) {
+                val displayNumMatch = dumpsysDisplayRegex.find(line)
+                if (displayNumMatch != null) {
+                    val parsedDisplay = displayNumMatch.groupValues.getOrNull(1)?.toIntOrNull()
+                    inTargetDisplay = parsedDisplay == displayId
+                    currentDumpsysTaskId = null
+                    continue
+                }
                 if (line.contains("displayId=")) {
                     inTargetDisplay = line.contains("displayId=$displayId")
                 }
-                if (inTargetDisplay && line.contains(packageName)) {
-                    val match = taskIdRegex.find(line)
-                    val id = match?.groupValues?.getOrNull(1)?.toIntOrNull()
-                    if (id != null) return id
+                if (!inTargetDisplay) continue
+
+                if (line.contains(packageName)) {
+                    val directMatch = legacyTaskIdRegex.find(line)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                    if (directMatch != null) return directMatch
+                }
+
+                val taskHeaderMatch = dumpsysTaskRegex.find(line)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                if (taskHeaderMatch != null) {
+                    currentDumpsysTaskId = taskHeaderMatch
+                }
+                if (currentDumpsysTaskId != null && line.contains(packageName)) {
+                    return currentDumpsysTaskId
                 }
             }
             return null

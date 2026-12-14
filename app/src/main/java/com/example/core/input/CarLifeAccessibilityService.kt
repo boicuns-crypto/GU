@@ -613,6 +613,9 @@ class CarLifeAccessibilityService : AccessibilityService() {
             return true
         }
         val appRects = ArrayList<Pair<String, Rect>>()
+        var hasDockedNonLauncherWindow = false
+        var hasChooserOrLauncherWindow = false
+        val (screenW, screenH) = runCatching { getPhysicalScreenSize() }.getOrDefault(0 to 0)
         for (win in windowList) {
             if (win.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
             val root = runCatching { win.root }.getOrNull()
@@ -622,7 +625,15 @@ class CarLifeAccessibilityService : AccessibilityService() {
             runCatching { win.getBoundsInScreen(bounds) }
             if (bounds.width() > 0 && bounds.height() > 0) {
                 appRects.add(pkg to bounds)
+                if (matchesRecentsPackage(pkg)) {
+                    hasChooserOrLauncherWindow = true
+                } else if (screenW > 0 && screenH > 0 && isDockedSplitWindowBounds(bounds, screenW, screenH)) {
+                    hasDockedNonLauncherWindow = true
+                }
             }
+        }
+        if (hasDockedNonLauncherWindow && hasChooserOrLauncherWindow) {
+            return true
         }
         if (appRects.size < 2) return false
         for (i in 0 until appRects.size) {
@@ -676,41 +687,238 @@ class CarLifeAccessibilityService : AccessibilityService() {
 
     fun performToggleSplitScreenAction(): Boolean {
         val toggled = runCatching { performGlobalAction(GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN) }.getOrDefault(false)
-        if (toggled) return true
-        return tryOneUiRecentsSplitScreen()
-    }
-
-    /**
-     * Fallback for Android 14–16 / Samsung One UI builds where `GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN`
-     * returns `false`: opens Recents and clicks the visible split-screen action if exposed by Accessibility.
-     */
-    private fun tryOneUiRecentsSplitScreen(): Boolean {
+        if (toggled && isSplitScreenActive()) return true
         val openedRecents = runCatching { performGlobalAction(GLOBAL_ACTION_RECENTS) }.getOrDefault(false)
         if (!openedRecents) return false
         mainHandler.postDelayed({
             runCatching {
-                val roots = buildList {
-                    runCatching { rootInActiveWindow }.getOrNull()?.let { add(it) }
-                    runCatching { windows }.getOrNull()?.forEach { w ->
-                        runCatching { w.root }.getOrNull()?.let { r ->
-                            if (none { it === r }) add(r)
-                        }
-                    }
-                }
-                for (root in roots) {
-                    val splitNode = findFirstMatchingNode(root) { node ->
-                        if (!node.isVisibleToUser) return@findFirstMatchingNode false
-                        val text = node.text?.toString()?.trim()?.lowercase().orEmpty()
-                        val desc = node.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
-                        isSplitScreenMenuActionLabel(text) || isSplitScreenMenuActionLabel(desc)
-                    }
-                    if (splitNode != null) {
-                        if (clickNodeOrParent(splitNode)) break
-                    }
+                val splitNode = findVisibleSplitScreenMenuNode(collectAccessibleRoots())
+                if (splitNode != null) {
+                    clickNodeOrParent(splitNode)
                 }
             }
         }, 260L)
         return true
+    }
+
+    /**
+     * Reliably activates system Split-Screen on Android 12–16 / Samsung One UI:
+     * 1) Returns `true` immediately if split-screen is already active.
+     * 2) Tries `GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN` and verifies split-screen actually engaged.
+     * 3) Opens Recents, clicks a direct split action OR clicks the Samsung One UI task app icon
+     *    (with long-click fallback on centered card) to open the task menu and tap Split-Screen.
+     * 4) Closes Recents with Back on failure so Recents does not stay stranded on screen.
+     */
+    suspend fun performToggleSplitScreenSuspend(
+        targetPackage: String = "",
+        targetLabel: String = ""
+    ): Boolean {
+        if (isSplitScreenActive()) return true
+
+        val directAccepted = runCatching {
+            performGlobalAction(GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN)
+        }.getOrDefault(false)
+        if (directAccepted && awaitSplitScreenActivated(timeoutMs = 360L)) {
+            return true
+        }
+
+        val openedRecents = runCatching {
+            performGlobalAction(GLOBAL_ACTION_RECENTS)
+        }.getOrDefault(false)
+        if (!openedRecents) return false
+
+        var recentsRoots: List<AccessibilityNodeInfo> = emptyList()
+        repeat(14) {
+            delay(70L)
+            val roots = collectAccessibleRoots()
+            val hasRecentsUi = roots.any { matchesRecentsPackage(it.packageName?.toString()) } ||
+                findVisibleSplitScreenMenuNode(roots) != null
+            if (hasRecentsUi) {
+                recentsRoots = roots
+                return@repeat
+            }
+        }
+        if (recentsRoots.isEmpty()) {
+            recentsRoots = collectAccessibleRoots()
+        }
+
+        // Case A: Split-screen chip/button is directly exposed in Recents
+        var splitMenuNode = findVisibleSplitScreenMenuNode(recentsRoots)
+        if (splitMenuNode != null) {
+            if (clickNodeOrParent(splitMenuNode) || tapNodeBoundsFallback(splitMenuNode)) {
+                if (awaitSplitScreenActivated(timeoutMs = 1_100L)) return true
+            }
+        }
+
+        // Case B: Samsung One UI Recents — tap task header/app icon to open task popup menu
+        val (screenW, screenH) = runCatching { getPhysicalScreenSize() }.getOrDefault(1080 to 2340)
+        val iconTrigger = findRecentsTaskMenuTrigger(
+            roots = recentsRoots,
+            targetLabel = targetLabel,
+            screenWidth = screenW,
+            screenHeight = screenH
+        )
+        if (iconTrigger != null) {
+            val clickedIcon = clickNodeOrParent(iconTrigger) || tapNodeBoundsFallback(iconTrigger)
+            if (clickedIcon) {
+                repeat(10) {
+                    delay(90L)
+                    splitMenuNode = findVisibleSplitScreenMenuNode(collectAccessibleRoots())
+                    if (splitMenuNode != null) return@repeat
+                }
+            }
+        }
+
+        // Case C: Fallback long-click on centered Recents task card
+        if (splitMenuNode == null) {
+            val cardNode = findCenteredRecentsTaskCard(recentsRoots, targetLabel, screenW, screenH)
+            if (cardNode != null && runCatching { cardNode.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK) }.getOrDefault(false)) {
+                repeat(8) {
+                    delay(85L)
+                    splitMenuNode = findVisibleSplitScreenMenuNode(collectAccessibleRoots())
+                    if (splitMenuNode != null) return@repeat
+                }
+            }
+        }
+
+        if (splitMenuNode != null) {
+            val clickedMenu = clickNodeOrParent(splitMenuNode!!) || tapNodeBoundsFallback(splitMenuNode!!)
+            if (clickedMenu && awaitSplitScreenActivated(timeoutMs = 1_250L)) {
+                return true
+            }
+        }
+
+        Log.w(TAG, "Recents split-screen menu not entered for pkg=$targetPackage label=$targetLabel; closing Recents")
+        performBackAction()
+        return false
+    }
+
+    private suspend fun awaitSplitScreenActivated(timeoutMs: Long): Boolean {
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs.coerceAtLeast(100L)
+        while (SystemClock.elapsedRealtime() < deadline) {
+            if (isSplitScreenActive()) return true
+            delay(80L)
+        }
+        return isSplitScreenActive()
+    }
+
+    private fun collectAccessibleRoots(): List<AccessibilityNodeInfo> = buildList {
+        runCatching { rootInActiveWindow }.getOrNull()?.let { add(it) }
+        runCatching { windows }.getOrNull()?.forEach { w ->
+            runCatching { w.root }.getOrNull()?.let { r ->
+                if (none { it === r }) add(r)
+            }
+        }
+    }
+
+    private fun findVisibleSplitScreenMenuNode(roots: List<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
+        for (root in roots) {
+            val match = findFirstMatchingNode(root) { node ->
+                if (!node.isVisibleToUser) return@findFirstMatchingNode false
+                val text = node.text?.toString()
+                val desc = node.contentDescription?.toString()
+                isSplitScreenMenuActionLabel(text) || isSplitScreenMenuActionLabel(desc)
+            }
+            if (match != null) return match
+        }
+        return null
+    }
+
+    private fun findRecentsTaskMenuTrigger(
+        roots: List<AccessibilityNodeInfo>,
+        targetLabel: String,
+        screenWidth: Int,
+        screenHeight: Int
+    ): AccessibilityNodeInfo? {
+        val recentsRoots = roots.filter { matchesRecentsPackage(it.packageName?.toString()) }
+            .ifEmpty { roots }
+        var bestNode: AccessibilityNodeInfo? = null
+        var bestScore = Int.MIN_VALUE
+        val cleanTargetLabel = targetLabel.trim()
+        val rect = Rect()
+
+        for (root in recentsRoots) {
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            queue.add(root)
+            var visited = 0
+            while (queue.isNotEmpty() && visited < 260) {
+                val node = queue.removeFirst()
+                visited++
+                val count = node.childCount
+                for (i in 0 until count) {
+                    node.getChild(i)?.let { queue.add(it) }
+                }
+                if (!node.isVisibleToUser) continue
+                node.getBoundsInScreen(rect)
+                if (rect.width() <= 0 || rect.height() <= 0) continue
+
+                val viewId = runCatching { node.viewIdResourceName }.getOrNull()
+                val text = node.text?.toString()
+                val desc = node.contentDescription?.toString()
+                val score = scoreRecentsTaskIconNode(
+                    viewId = viewId,
+                    text = text,
+                    desc = desc,
+                    isClickable = node.isClickable || node.parent?.isClickable == true,
+                    centerX = rect.centerX(),
+                    centerY = rect.centerY(),
+                    screenWidth = screenWidth,
+                    screenHeight = screenHeight,
+                    targetLabel = cleanTargetLabel
+                )
+                if (score > bestScore) {
+                    bestScore = score
+                    bestNode = node
+                }
+            }
+        }
+        return if (bestScore > 0) bestNode else null
+    }
+
+    private fun findCenteredRecentsTaskCard(
+        roots: List<AccessibilityNodeInfo>,
+        targetLabel: String,
+        screenWidth: Int,
+        screenHeight: Int
+    ): AccessibilityNodeInfo? {
+        val recentsRoots = roots.filter { matchesRecentsPackage(it.packageName?.toString()) }
+            .ifEmpty { roots }
+        var bestCard: AccessibilityNodeInfo? = null
+        var bestScore = Int.MIN_VALUE
+        val rect = Rect()
+        val minW = (screenWidth * 0.25f).toInt()
+        val minH = (screenHeight * 0.25f).toInt()
+        for (root in recentsRoots) {
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            queue.add(root)
+            var visited = 0
+            while (queue.isNotEmpty() && visited < 260) {
+                val node = queue.removeFirst()
+                visited++
+                for (i in 0 until node.childCount) {
+                    node.getChild(i)?.let { queue.add(it) }
+                }
+                if (!node.isVisibleToUser) continue
+                val viewId = runCatching { node.viewIdResourceName }.getOrNull().orEmpty().lowercase()
+                val text = node.text?.toString()
+                val desc = node.contentDescription?.toString()
+                if (isExcludedRecentsControl(viewId, text, desc)) continue
+                node.getBoundsInScreen(rect)
+                if (rect.width() < minW || rect.height() < minH) continue
+                if (!node.isLongClickable && !viewId.contains("task") && !viewId.contains("snapshot")) continue
+                val centerBias = 200 - ((kotlin.math.abs(rect.centerX() - screenWidth / 2f) / screenWidth.coerceAtLeast(1)) * 200f).toInt()
+                val labelBonus = if (targetLabel.isNotBlank() &&
+                    (text?.contains(targetLabel, ignoreCase = true) == true ||
+                        desc?.contains(targetLabel, ignoreCase = true) == true)
+                ) 500 else 0
+                val score = labelBonus + centerBias + (if (node.isLongClickable) 150 else 0)
+                if (score > bestScore) {
+                    bestScore = score
+                    bestCard = node
+                }
+            }
+        }
+        return bestCard
     }
 
     private fun hasActiveMediaProjectionConsentWindowInTree(): Boolean {
@@ -864,10 +1072,112 @@ class CarLifeAccessibilityService : AccessibilityService() {
         internal fun isSplitScreenMenuActionLabel(raw: String?): Boolean {
             val text = raw?.trim()?.lowercase().orEmpty()
             if (text.isEmpty()) return false
+            if (text.contains("не поддерж") ||
+                text.contains("not support") ||
+                text.contains("doesn't support") ||
+                text.contains("cannot") ||
+                text.contains("can't") ||
+                text.contains("невозможно")
+            ) {
+                return false
+            }
             return text.contains("разделен") ||
                 text.contains("разделён") ||
+                text.contains("разделить") ||
                 text.contains("split screen") ||
+                text.contains("split top") ||
                 text.contains("multi window")
+        }
+
+        internal fun matchesRecentsPackage(packageName: String?): Boolean {
+            val pkg = packageName?.trim()?.lowercase().orEmpty()
+            if (pkg.isEmpty()) return false
+            return pkg == "com.sec.android.app.launcher" ||
+                pkg == "com.android.launcher3" ||
+                pkg == "com.google.android.apps.nexuslauncher" ||
+                pkg == "com.android.systemui" ||
+                pkg.contains("launcher")
+        }
+
+        internal fun matchesTaskIconViewId(viewId: String?): Boolean {
+            val id = viewId?.trim()?.lowercase().orEmpty()
+            if (id.isEmpty()) return false
+            return id.endsWith(":id/icon") ||
+                id.contains("task_icon") ||
+                id.contains("app_icon") ||
+                id.contains("header_icon") ||
+                id.contains("task_menu")
+        }
+
+        internal fun isExcludedRecentsControl(
+            viewId: String?,
+            text: String?,
+            desc: String?
+        ): Boolean {
+            val id = viewId?.trim()?.lowercase().orEmpty()
+            val combined = "${text.orEmpty()} ${desc.orEmpty()}".trim().lowercase()
+            if (id.contains("clear_all") ||
+                id.contains("close_all") ||
+                id.contains("search") ||
+                id.contains("hotseat") ||
+                id.contains("dock")
+            ) {
+                return true
+            }
+            return combined.contains("закрыть все") ||
+                combined.contains("очистить все") ||
+                combined.contains("clear all") ||
+                combined.contains("close all") ||
+                combined.contains("поиск") ||
+                combined == "search"
+        }
+
+        internal fun scoreRecentsTaskIconNode(
+            viewId: String?,
+            text: String?,
+            desc: String?,
+            isClickable: Boolean,
+            centerX: Int,
+            centerY: Int,
+            screenWidth: Int,
+            screenHeight: Int,
+            targetLabel: String
+        ): Int {
+            if (!isClickable) return Int.MIN_VALUE
+            if (isExcludedRecentsControl(viewId, text, desc)) return Int.MIN_VALUE
+            val safeW = screenWidth.coerceAtLeast(1)
+            val safeH = screenHeight.coerceAtLeast(1)
+            // Exclude top status/search strip and bottom Suggested Apps / navigation bar dock
+            if (centerY < (safeH * 0.06f) || centerY > (safeH * 0.80f)) {
+                return Int.MIN_VALUE
+            }
+            val iconIdMatch = matchesTaskIconViewId(viewId)
+            val cleanTarget = targetLabel.trim()
+            val t = text?.trim().orEmpty()
+            val d = desc?.trim().orEmpty()
+            val labelMatch = cleanTarget.isNotEmpty() &&
+                (t.contains(cleanTarget, ignoreCase = true) || d.contains(cleanTarget, ignoreCase = true))
+            if (!iconIdMatch && !labelMatch) return Int.MIN_VALUE
+
+            var score = 0
+            if (labelMatch) score += 1000
+            if (iconIdMatch) score += 500
+            val distNorm = kotlin.math.abs(centerX - safeW / 2f) / safeW.toFloat()
+            score += (200f * (1f - distNorm.coerceIn(0f, 1f))).toInt()
+            return score
+        }
+
+        internal fun isDockedSplitWindowBounds(
+            bounds: Rect,
+            screenWidth: Int,
+            screenHeight: Int
+        ): Boolean {
+            if (screenWidth <= 0 || screenHeight <= 0) return false
+            val wFrac = bounds.width().toFloat() / screenWidth.toFloat()
+            val hFrac = bounds.height().toFloat() / screenHeight.toFloat()
+            val landscapeSplit = hFrac >= 0.78f && wFrac in 0.25f..0.75f
+            val portraitSplit = wFrac >= 0.78f && hFrac in 0.25f..0.75f
+            return landscapeSplit || portraitSplit
         }
 
         internal fun isSingleAppSelectorLabel(raw: String?): Boolean {

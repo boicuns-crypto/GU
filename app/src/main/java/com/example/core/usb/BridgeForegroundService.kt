@@ -815,7 +815,15 @@ class BridgeForegroundService : Service() {
                                 }
                             }
                             ensureSessionStateSyncedLocked(-1L)
-                            FloatingCockpitOverlayState.clearExternalLaunchFromCockpit()
+                            val preserveExternalBroadcast =
+                                FloatingCockpitOverlayState.hasExternalLaunchFromCockpit.value &&
+                                    !FloatingCockpitOverlayState.isMainActivityVisible.value
+                            if (!preserveExternalBroadcast) {
+                                FloatingCockpitOverlayState.clearExternalLaunchFromCockpit()
+                                if (::projectionManager.isInitialized) {
+                                    projectionManager.isMirroringPhoneScreenBroadcast = false
+                                }
+                            }
                             syncScreenKeepAliveState(usbConnectedOverride = false, force = true)
                             syncPhoneFloatingCockpitOverlay()
                         }
@@ -1745,12 +1753,6 @@ class BridgeForegroundService : Service() {
                                     }
                                 )
                             }
-                            if (newState is UsbTransportState.Disconnected) {
-                                FloatingCockpitOverlayState.clearExternalLaunchFromCockpit()
-                                if (::projectionManager.isInitialized) {
-                                    projectionManager.isMirroringPhoneScreenBroadcast = false
-                                }
-                            }
                             if ((newState is UsbTransportState.Disconnected ||
                                     (newState is UsbTransportState.Error && newState.recoverable)) &&
                                 !isManualStopRequested
@@ -2179,7 +2181,7 @@ class BridgeForegroundService : Service() {
                     projectionManager.stats.value.isRunning
                 ) {
                     serviceScope.launch {
-                        projectionManager.startProjection(
+                        projectionManager.ensureProjectionStarted(
                             width = activeWidth,
                             height = activeHeight,
                             frameRate = 30,

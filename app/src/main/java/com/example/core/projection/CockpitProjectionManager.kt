@@ -426,6 +426,7 @@ class CockpitProjectionManager(
     internal var shizukuLeftPanelViewForTesting: android.view.View? = null
     private var encoderDrainJob: Job? = null
     private var canvasFeederJob: Job? = null
+    private var mirroringCockpitAttachJob: Job? = null
 
     private val projectionMutex = Mutex()
     private val isEncoding = AtomicBoolean(false)
@@ -659,6 +660,8 @@ class CockpitProjectionManager(
     fun beginMirroringPhoneScreenBroadcast(): Boolean {
         if (appMode != AppMode.MIRRORING) return false
         isMirroringPhoneScreenBroadcast = true
+        mirroringCockpitAttachJob?.cancel()
+        mirroringCockpitAttachJob = null
         presentationRefreshJob?.cancel()
         presentationRefreshJob = null
         dismissPresentationSafely()
@@ -713,7 +716,8 @@ class CockpitProjectionManager(
         val display = vd?.display
         val st = _stats.value
         if (display != null && display.isValid && st.usingMediaProjection) {
-            externalScope.launch(Dispatchers.Main.immediate) {
+            mirroringCockpitAttachJob?.cancel()
+            mirroringCockpitAttachJob = externalScope.launch(Dispatchers.Main.immediate) {
                 val safeW = st.width.coerceAtLeast(DEFAULT_WIDTH)
                 val safeH = st.height.coerceAtLeast(DEFAULT_HEIGHT)
                 val cockpitDpi = computeCockpitDensityDpi(safeW)
@@ -727,12 +731,15 @@ class CockpitProjectionManager(
                         Log.w(TAG, "Mirror cockpit VD resize to ${cockpitDpi}dpi skipped: ${err.message}")
                     }
                 }
+                if (!isActive || appMode != AppMode.MIRRORING || isMirroringPhoneScreenBroadcast) {
+                    return@launch
+                }
                 val attached = ensureMirroringCockpitPresentationAttached(
                     createdDisplay = display,
                     safeWidth = safeW,
                     safeHeight = safeH
                 )
-                if (attached) {
+                if (attached && isActive && appMode == AppMode.MIRRORING && !isMirroringPhoneScreenBroadcast) {
                     startPresentationRefreshLoop()
                     syncMirroringScaleConfig(CarLifeUiLayoutPreferences.config.value.force16by9Format)
                     _stats.update { current ->
@@ -746,7 +753,7 @@ class CockpitProjectionManager(
                     if (isVideoChannelReadyForStreaming && isEncoding.get()) {
                         requestInstantIdrKeyFrame()
                     }
-                } else {
+                } else if (!attached && !isMirroringPhoneScreenBroadcast) {
                     isMirroringPhoneScreenBroadcast = true
                     syncMirroringScaleConfig(CarLifeUiLayoutPreferences.config.value.force16by9Format)
                 }
@@ -762,33 +769,44 @@ class CockpitProjectionManager(
         safeWidth: Int,
         safeHeight: Int
     ): Boolean {
+        if (appMode != AppMode.MIRRORING || isMirroringPhoneScreenBroadcast) return false
         if (cockpitPresentation != null &&
             cockpitPresentation?.display?.displayId == createdDisplay.displayId &&
             cockpitPresentation?.targetWidth == safeWidth &&
             cockpitPresentation?.targetHeight == safeHeight
         ) {
-            withContext(Dispatchers.Main.immediate) {
+            return withContext(Dispatchers.Main.immediate) {
+                if (appMode != AppMode.MIRRORING || isMirroringPhoneScreenBroadcast) {
+                    return@withContext false
+                }
                 runCatching { cockpitPresentation?.show() }
                 cockpitPresentation?.window?.decorView?.requestLayout()
                 cockpitPresentation?.window?.decorView?.postInvalidate()
+                true
             }
-            return true
         }
         return runCatching {
             dismissPresentationSafelySuspend()
+            if (appMode != AppMode.MIRRORING || isMirroringPhoneScreenBroadcast) {
+                return@runCatching false
+            }
             val presentation = showPresentationWithRetry(
                 display = createdDisplay,
                 targetWidth = safeWidth,
                 targetHeight = safeHeight
             )
             withContext(Dispatchers.Main.immediate) {
+                if (appMode != AppMode.MIRRORING || isMirroringPhoneScreenBroadcast) {
+                    runCatching { presentation.dismiss() }
+                    return@withContext false
+                }
                 shizukuLeftPanelOverlay?.dismiss()
                 floatingCockpitVdOverlay?.dismiss()
                 isShizukuLauncherGridVisible = true
                 cockpitPresentation = presentation
                 presentation.window?.decorView?.postInvalidate()
+                true
             }
-            true
         }.onFailure { e ->
             Log.w(TAG, "Mirroring CockpitPresentation attach skipped: ${e.message}")
         }.getOrDefault(false)
@@ -1378,7 +1396,9 @@ class CockpitProjectionManager(
             isMirroringPhoneScreenBroadcast
         ) {
             // Phone screen broadcast active in Mirroring mode: keep CockpitPresentation dismissed so AUTO_MIRROR shows phone screen.
-            dismissPresentationSafely()
+            mirroringCockpitAttachJob?.cancel()
+            mirroringCockpitAttachJob = null
+            dismissPresentationSafelySuspend()
             presentationRefreshJob?.cancel()
             presentationRefreshJob = null
         }
@@ -1710,7 +1730,9 @@ class CockpitProjectionManager(
                             (sourceMode == VideoSourceMode.CANVAS_TEST_CARD)
 
                     if (shouldSuppressPresentation) {
-                        dismissPresentationSafely()
+                        mirroringCockpitAttachJob?.cancel()
+                        mirroringCockpitAttachJob = null
+                        dismissPresentationSafelySuspend()
                     } else if (
                         cockpitPresentation == null ||
                         cockpitPresentation?.display?.displayId != createdDisplay.displayId ||
@@ -3423,6 +3445,8 @@ class CockpitProjectionManager(
         stopMediaProjection: Boolean,
         updateStatus: Boolean
     ) {
+        mirroringCockpitAttachJob?.cancel()
+        mirroringCockpitAttachJob = null
         stopEncoderOnlyLocked()
         resetTouchState()
 

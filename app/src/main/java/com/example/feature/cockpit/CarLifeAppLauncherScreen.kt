@@ -493,6 +493,10 @@ object CarLifeLauncherRepository {
         fun isSplitScreenActive(): Boolean
         suspend fun awaitForegroundPackage(packageName: String, timeoutMs: Long): Boolean
         fun performToggleSplitScreen(): Boolean
+        suspend fun performToggleSplitScreenAsync(
+            primaryPackage: String = "",
+            primaryLabel: String = ""
+        ): Boolean = performToggleSplitScreen()
         val primaryForegroundTimeoutMs: Long get() = 2_800L
         val primarySettleDelayMs: Long get() = 240L
         val splitEnterWaitPollCount: Int get() = 12
@@ -518,6 +522,15 @@ object CarLifeLauncherRepository {
 
         override fun performToggleSplitScreen(): Boolean =
             CarLifeAccessibilityService.instance?.performToggleSplitScreenAction() == true
+
+        override suspend fun performToggleSplitScreenAsync(
+            primaryPackage: String,
+            primaryLabel: String
+        ): Boolean =
+            CarLifeAccessibilityService.instance?.performToggleSplitScreenSuspend(
+                targetPackage = primaryPackage,
+                targetLabel = primaryLabel
+            ) == true
     }
 
     @VisibleForTesting
@@ -684,7 +697,11 @@ object CarLifeLauncherRepository {
                     Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
                 )
                 val started = runCatching {
-                    appCtx.startActivity(launchIntent)
+                    startOnDefaultDisplayWithoutOptions(
+                        context = appCtx,
+                        launchIntent = launchIntent,
+                        preferAccessibility = true
+                    )
                     true
                 }.getOrDefault(false)
                 if (started) {
@@ -836,8 +853,21 @@ object CarLifeLauncherRepository {
 
     private fun startOnDefaultDisplayWithoutOptions(
         context: Context,
-        launchIntent: Intent
+        launchIntent: Intent,
+        preferAccessibility: Boolean = false
     ) {
+        val a11yService = CarLifeAccessibilityService.instance
+        val shouldPreferA11y = a11yService != null && (
+            preferAccessibility ||
+                context !is Activity ||
+                !com.example.core.projection.FloatingCockpitOverlayState.isMainActivityVisible.value ||
+                (launchIntent.flags and Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT) != 0
+            )
+        if (shouldPreferA11y && a11yService != null) {
+            if (runCatching { a11yService.startActivity(launchIntent) }.isSuccess) {
+                return
+            }
+        }
         val primaryFallbackCtx = resolveDefaultDisplayContext(context)
         try {
             primaryFallbackCtx.startActivity(launchIntent)
@@ -848,14 +878,12 @@ object CarLifeLauncherRepository {
                     appCtx.startActivity(launchIntent)
                     return
                 } catch (appErr: Throwable) {
-                    val a11yService = CarLifeAccessibilityService.instance
                     if (a11yService != null && runCatching { a11yService.startActivity(launchIntent) }.isSuccess) {
                         return
                     }
                     throw appErr
                 }
             }
-            val a11yService = CarLifeAccessibilityService.instance
             if (a11yService != null && err !is SecurityException &&
                 runCatching { a11yService.startActivity(launchIntent) }.isSuccess
             ) {
@@ -1004,7 +1032,9 @@ object CarLifeLauncherRepository {
         val isSplitNow = alreadySplitInitially || env.isSplitScreenActive()
         if (!isSplitNow) {
             if (env.hasAccessibilityService()) {
-                val toggled = runCatching { env.performToggleSplitScreen() }.getOrDefault(false)
+                val toggled = runCatching {
+                    env.performToggleSplitScreenAsync(primaryPackage, primaryLabel)
+                }.getOrDefault(false)
                 if (toggled) {
                     repeat(env.splitEnterWaitPollCount.coerceAtLeast(1)) {
                         if (env.isSplitScreenActive()) return@repeat
@@ -1013,28 +1043,39 @@ object CarLifeLauncherRepository {
                     if (env.splitSettleAfterEnterMs > 0L) {
                         delay(env.splitSettleAfterEnterMs)
                     }
-                } else if (env.alreadySplitDelayMs > 0L) {
-                    delay(env.alreadySplitDelayMs)
+                } else {
+                    val hint = "Система не переключила $primaryLabel в разделение экрана (попробуйте Shizuku или откройте вручную)"
+                    _lastLaunchStatus.value = hint
+                    showLaunchToast(context, hint)
+                    if (env.alreadySplitDelayMs > 0L) {
+                        delay(env.alreadySplitDelayMs)
+                    }
                 }
             } else {
                 if (env.noA11ySecondLaunchDelayMs > 0L) {
                     delay(env.noA11ySecondLaunchDelayMs)
                 }
-                _lastLaunchStatus.value =
-                    "Включите Спецвозможности JETTA Connect для авто-разделения 2 приложений ($primaryLabel + $secondLabel)"
+                val hint = "Включите Спецвозможности JETTA Connect для авто-разделения 2 приложений ($primaryLabel + $secondLabel)"
+                _lastLaunchStatus.value = hint
+                showLaunchToast(context, hint)
             }
         } else if (env.alreadySplitDelayMs > 0L) {
             delay(env.alreadySplitDelayMs)
         }
 
         return runCatching {
-            startOnDefaultDisplayWithoutOptions(context, secondIntent)
+            startOnDefaultDisplayWithoutOptions(
+                context = context,
+                launchIntent = secondIntent,
+                preferAccessibility = true
+            )
             _lastLaunchStatus.value = "Samsung Split-Screen: $primaryLabel + $secondLabel"
             true
         }.onFailure { err ->
             val msg = "Ошибка открытия 2-го окна ($secondLabel): ${err.message ?: err.javaClass.simpleName}"
             Log.w(TAG, msg)
             _lastLaunchStatus.value = msg
+            showLaunchToast(context, msg)
         }.getOrDefault(false)
     }
 
@@ -1128,19 +1169,43 @@ object CarLifeLauncherRepository {
         ) ?: return false
 
         val alreadySplit = env.isActivityInMultiWindow(context) || env.isSplitScreenActive()
-        val toggled = if (!alreadySplit && env.hasAccessibilityService()) {
-            runCatching { env.performToggleSplitScreen() }.getOrDefault(false)
-        } else {
-            false
-        }
-        if (toggled) {
+        if (!alreadySplit && env.hasAccessibilityService()) {
             com.example.core.projection.FloatingCockpitOverlayState.markExternalLaunchFromCockpit()
             onMirroringPhoneBroadcastRequested?.invoke()
             pendingSplitLaunchJob?.cancel()
             pendingSplitLaunchJob = splitScope.launch {
                 try {
-                    delay(env.singleToggleDelayMs)
-                    runCatching { startOnDefaultDisplayWithoutOptions(context, adjacentIntent) }
+                    val toggled = runCatching {
+                        env.performToggleSplitScreenAsync(primaryApp.packageName, primaryApp.label)
+                    }.getOrDefault(false)
+                    if (toggled) {
+                        var becameSplit = false
+                        repeat(env.splitEnterWaitPollCount.coerceAtLeast(1)) {
+                            if (env.isSplitScreenActive()) {
+                                becameSplit = true
+                                return@repeat
+                            }
+                            delay(env.splitEnterPollStepMs)
+                        }
+                        if (becameSplit && env.splitSettleAfterEnterMs > 0L) {
+                            delay(env.splitSettleAfterEnterMs)
+                        } else if (!becameSplit && env.singleToggleDelayMs > 0L) {
+                            delay(env.singleToggleDelayMs)
+                        }
+                    } else {
+                        val hint = "Система не переключила экран в разделение для ${primaryApp.label}"
+                        _lastLaunchStatus.value = hint
+                        showLaunchToast(context, hint)
+                    }
+                    runCatching {
+                        startOnDefaultDisplayWithoutOptions(
+                            context = context,
+                            launchIntent = adjacentIntent,
+                            preferAccessibility = true
+                        )
+                    }.onFailure { err ->
+                        Log.w(TAG, "Adjacent launch after toggle failed: ${err.message}")
+                    }
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (t: Throwable) {
@@ -1186,11 +1251,6 @@ object CarLifeLauncherRepository {
         }
         val env = samsungSplitEnv
         val alreadySplit = env.isActivityInMultiWindow(context) || env.isSplitScreenActive()
-        val toggled = if (!alreadySplit && env.hasAccessibilityService()) {
-            runCatching { env.performToggleSplitScreen() }.getOrDefault(false)
-        } else {
-            false
-        }
         if (cleanSecond.isNotBlank()) {
             val secondName = resolveAppDisplayName(context, cleanSecond, secondLabel)
             val secondIntent = buildSamsungSplitIntent(context, cleanSecond, adjacent = true)
@@ -1200,9 +1260,22 @@ object CarLifeLauncherRepository {
                 showLaunchToast(context, msg)
                 return false
             }
+            if (!alreadySplit && !env.hasAccessibilityService()) {
+                showLaunchToast(
+                    context,
+                    "Включите Спецвозможности JETTA Connect для авто-разделения с $secondName"
+                )
+            }
             pendingSplitLaunchJob?.cancel()
             pendingSplitLaunchJob = splitScope.launch {
                 try {
+                    val toggled = if (!alreadySplit && env.hasAccessibilityService()) {
+                        runCatching {
+                            env.performToggleSplitScreenAsync("", "JETTA Connect")
+                        }.getOrDefault(false)
+                    } else {
+                        false
+                    }
                     if (toggled) {
                         var becameSplit = false
                         repeat(env.splitEnterWaitPollCount.coerceAtLeast(1)) {
@@ -1220,10 +1293,15 @@ object CarLifeLauncherRepository {
                     } else if (alreadySplit && env.alreadySplitDelayMs > 0L) {
                         delay(env.alreadySplitDelayMs)
                     }
-                    runCatching { startOnDefaultDisplayWithoutOptions(context, secondIntent) }
-                        .onFailure { err ->
-                            Log.w(TAG, "Cockpit+App2 adjacent start failed: ${err.message}")
-                        }
+                    runCatching {
+                        startOnDefaultDisplayWithoutOptions(
+                            context = context,
+                            launchIntent = secondIntent,
+                            preferAccessibility = true
+                        )
+                    }.onFailure { err ->
+                        Log.w(TAG, "Cockpit+App2 adjacent start failed: ${err.message}")
+                    }
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (t: Throwable) {
@@ -1234,6 +1312,11 @@ object CarLifeLauncherRepository {
             onMirroringPhoneBroadcastRequested?.invoke()
             _lastLaunchStatus.value = "Samsung Split-Screen: открыто окно $secondName"
             return true
+        }
+        val toggled = if (!alreadySplit && env.hasAccessibilityService()) {
+            runCatching { env.performToggleSplitScreen() }.getOrDefault(false)
+        } else {
+            false
         }
         if (toggled || alreadySplit) {
             onMirroringPhoneBroadcastRequested?.invoke()
