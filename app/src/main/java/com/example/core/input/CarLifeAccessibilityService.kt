@@ -87,10 +87,11 @@ class CarLifeAccessibilityService : AccessibilityService() {
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
             event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED
         ) {
-            if (isMediaProjectionDialogPackage(pkgName, clsName)) {
-                _isMediaProjectionDialogOpen.value = true
-            } else if (pkgName.isNotBlank() && !isTransientSystemWindowPackage(pkgName)) {
-                _isMediaProjectionDialogOpen.value = false
+            val isConsentOpen = isMediaProjectionConsentEvent(pkgName, clsName) ||
+                (!pkgName.equals(applicationContext?.packageName, ignoreCase = true) &&
+                    hasActiveMediaProjectionConsentWindowInTree())
+            _isMediaProjectionDialogOpen.value = isConsentOpen
+            if (!isConsentOpen && pkgName.isNotBlank() && !isTransientSystemWindowPackage(pkgName)) {
                 currentForegroundPackage = pkgName
                 _currentForegroundPackageFlow.value = pkgName
                 _isYouTubeForegroundActive.value = isYouTubePackage(pkgName)
@@ -673,8 +674,79 @@ class CarLifeAccessibilityService : AccessibilityService() {
     fun performRecentsAction(): Boolean =
         runCatching { performGlobalAction(GLOBAL_ACTION_RECENTS) }.getOrDefault(false)
 
-    fun performToggleSplitScreenAction(): Boolean =
-        runCatching { performGlobalAction(GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN) }.getOrDefault(false)
+    fun performToggleSplitScreenAction(): Boolean {
+        val toggled = runCatching { performGlobalAction(GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN) }.getOrDefault(false)
+        if (toggled) return true
+        return tryOneUiRecentsSplitScreen()
+    }
+
+    /**
+     * Fallback for Android 14–16 / Samsung One UI builds where `GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN`
+     * returns `false`: opens Recents and clicks the visible split-screen action if exposed by Accessibility.
+     */
+    private fun tryOneUiRecentsSplitScreen(): Boolean {
+        val openedRecents = runCatching { performGlobalAction(GLOBAL_ACTION_RECENTS) }.getOrDefault(false)
+        if (!openedRecents) return false
+        mainHandler.postDelayed({
+            runCatching {
+                val roots = buildList {
+                    runCatching { rootInActiveWindow }.getOrNull()?.let { add(it) }
+                    runCatching { windows }.getOrNull()?.forEach { w ->
+                        runCatching { w.root }.getOrNull()?.let { r ->
+                            if (none { it === r }) add(r)
+                        }
+                    }
+                }
+                for (root in roots) {
+                    val splitNode = findFirstMatchingNode(root) { node ->
+                        if (!node.isVisibleToUser) return@findFirstMatchingNode false
+                        val text = node.text?.toString()?.trim()?.lowercase().orEmpty()
+                        val desc = node.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
+                        isSplitScreenMenuActionLabel(text) || isSplitScreenMenuActionLabel(desc)
+                    }
+                    if (splitNode != null) {
+                        if (clickNodeOrParent(splitNode)) break
+                    }
+                }
+            }
+        }, 260L)
+        return true
+    }
+
+    private fun hasActiveMediaProjectionConsentWindowInTree(): Boolean {
+        val windowList = runCatching { windows }.getOrNull().orEmpty()
+        for (win in windowList) {
+            val root = runCatching { win.root }.getOrNull() ?: continue
+            val rootPkg = root.packageName?.toString().orEmpty()
+            if (!isMediaProjectionDialogPackage(rootPkg, null)) continue
+            if (isConsentPromptRoot(root)) return true
+        }
+        val activeRoot = runCatching { rootInActiveWindow }.getOrNull() ?: return false
+        val activePkg = activeRoot.packageName?.toString().orEmpty()
+        return isMediaProjectionDialogPackage(activePkg, null) && isConsentPromptRoot(activeRoot)
+    }
+
+    private fun isConsentPromptRoot(root: AccessibilityNodeInfo): Boolean {
+        if (POSITIVE_BUTTON_VIEW_IDS.any { id ->
+                id.contains("screen_share_permission") &&
+                    runCatching { root.findAccessibilityNodeInfosByViewId(id) }.getOrNull()?.isNotEmpty() == true
+            }
+        ) {
+            return true
+        }
+        val hasConfirmBtn = findConfirmButtonNode(root) != null
+        if (!hasConfirmBtn) return false
+        return findFirstMatchingNode(root) { node ->
+            val t = node.text?.toString()
+            val d = node.contentDescription?.toString()
+            isEntireScreenOptionLabel(t) ||
+                isEntireScreenOptionLabel(d) ||
+                isSingleAppSelectorLabel(t) ||
+                isSingleAppSelectorLabel(d) ||
+                isMediaProjectionConsentText(t) ||
+                isMediaProjectionConsentText(d)
+        } != null
+    }
 
     /**
      * Maps Head Unit / steering wheel hard keys to Accessibility global actions.
@@ -759,6 +831,43 @@ class CarLifeAccessibilityService : AccessibilityService() {
             if (pkg == "com.android.systemui") return true
             if (pkg.contains("systemui") || cls.contains("mediaprojection")) return true
             return false
+        }
+
+        internal fun isMediaProjectionConsentEvent(
+            packageName: String?,
+            className: String?,
+            isPromptArmedOrActive: Boolean = isAutoConfirmMediaProjectionArmed() ||
+                com.example.core.projection.FloatingCockpitOverlayState.isMediaProjectionPromptActive.value
+        ): Boolean {
+            val cls = className.orEmpty().lowercase()
+            if (cls.contains("mediaprojection") ||
+                cls.contains("screencapture") ||
+                cls.contains("screenrecordpermission")
+            ) {
+                return true
+            }
+            return isPromptArmedOrActive && isMediaProjectionDialogPackage(packageName, className)
+        }
+
+        internal fun isMediaProjectionConsentText(raw: String?): Boolean {
+            val text = raw?.trim()?.lowercase().orEmpty()
+            if (text.isEmpty()) return false
+            return text.contains("трансляц") ||
+                text.contains("запись экрана") ||
+                text.contains("поделиться экраном") ||
+                text.contains("cast") ||
+                text.contains("screen recording") ||
+                text.contains("share your screen") ||
+                text.contains("start recording or casting")
+        }
+
+        internal fun isSplitScreenMenuActionLabel(raw: String?): Boolean {
+            val text = raw?.trim()?.lowercase().orEmpty()
+            if (text.isEmpty()) return false
+            return text.contains("разделен") ||
+                text.contains("разделён") ||
+                text.contains("split screen") ||
+                text.contains("multi window")
         }
 
         internal fun isSingleAppSelectorLabel(raw: String?): Boolean {

@@ -3924,9 +3924,127 @@ class ExampleRobolectricTest {
       manager.shutdown()
     }
   }
+
+  @Test
+  fun `floating cockpit overlay ignores non-consent SystemUI windows and supports 1080p HU scaling`() {
+    assertFalse(
+      CarLifeAccessibilityService.isMediaProjectionConsentEvent(
+        packageName = "com.android.systemui",
+        className = "com.android.systemui.volume.VolumeDialogImpl",
+        isPromptArmedOrActive = false
+      )
+    )
+    assertTrue(
+      CarLifeAccessibilityService.isMediaProjectionConsentEvent(
+        packageName = "com.android.systemui",
+        className = "com.android.systemui.media.MediaProjectionPermissionActivity",
+        isPromptArmedOrActive = false
+      )
+    )
+    assertTrue(
+      CarLifeAccessibilityService.isMediaProjectionConsentEvent(
+        packageName = "com.android.systemui",
+        className = "android.app.AlertDialog",
+        isPromptArmedOrActive = true
+      )
+    )
+
+    // 1920x1080 Head Unit scales proportionally: 300 dpi (1.875x) -> 1024x576 dp, 200 dp left panel (375 px)
+    assertEquals(300, CockpitProjectionManager.computeCockpitDensityDpi(1920))
+    assertEquals(375, com.example.feature.cockpit.computeVwLeftPanelWidthPx(1920))
+    assertEquals(
+      200f,
+      resolveCockpitLeftPanelWidthDp(maxWidthDp = 1024f, density = 1.875f, isHeadUnitDisplay = true),
+      0.01f
+    )
+  }
+
+  @Test
+  fun `samsung split reports missing companion app and polls split active for Case 3`() = kotlinx.coroutines.runBlocking {
+    val baseContext = ApplicationProvider.getApplicationContext<Context>()
+    val shadowPm = Shadows.shadowOf(baseContext.packageManager)
+    val pkg2 = "com.test.split.case3"
+    shadowPm.addResolveInfoForIntent(
+      Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(pkg2),
+      android.content.pm.ResolveInfo().apply {
+        activityInfo = ActivityInfo().apply {
+          packageName = pkg2
+          name = "$pkg2.MainActivity"
+          exported = true
+        }
+      }
+    )
+
+    val events = mutableListOf<String>()
+    var splitActive = false
+    val fakeEnv = object : CarLifeLauncherRepository.SamsungSplitEnvironment {
+      override fun isActivityInMultiWindow(context: Context): Boolean = false
+      override fun hasAccessibilityService(): Boolean = true
+      override fun isSplitScreenActive(): Boolean = splitActive
+      override suspend fun awaitForegroundPackage(packageName: String, timeoutMs: Long): Boolean = true
+      override fun performToggleSplitScreen(): Boolean {
+        events.add("toggle")
+        splitActive = true
+        return true
+      }
+      override val primarySettleDelayMs: Long = 0L
+      override val splitEnterWaitPollCount: Int = 3
+      override val splitEnterPollStepMs: Long = 0L
+      override val splitSettleAfterEnterMs: Long = 0L
+      override val alreadySplitDelayMs: Long = 0L
+      override val singleToggleDelayMs: Long = 0L
+      override val noA11ySecondLaunchDelayMs: Long = 0L
+    }
+
+    val trackingContext = object : ContextWrapper(baseContext) {
+      override fun getApplicationContext(): Context = this
+      override fun startActivity(intent: Intent?) {
+        val pkg = intent?.component?.packageName ?: intent?.`package`.orEmpty()
+        val adjacent = ((intent?.flags ?: 0) and Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT) != 0
+        events.add("start:$pkg:adjacent=$adjacent")
+      }
+      override fun startActivity(intent: Intent?, options: Bundle?) {
+        startActivity(intent)
+      }
+    }
+
+    val previousEnv = CarLifeLauncherRepository.samsungSplitEnv
+    try {
+      CarLifeLauncherRepository.samsungSplitEnv = fakeEnv
+      val installedApp1 = InstalledAppInfo(
+        label = "Installed",
+        packageName = baseContext.packageName,
+        activityName = MainActivity::class.java.name,
+        iconBitmap = null
+      )
+      // Missing companion package must fail fast instead of silently opening App1 alone
+      val missingOk = CarLifeLauncherRepository.launchInSamsungSplitScreen(
+        context = trackingContext,
+        primaryApp = installedApp1,
+        secondPackage = "com.not.installed.app",
+        secondLabel = "Отсутствующее"
+      )
+      assertFalse(missingOk)
+      assertTrue(CarLifeLauncherRepository.lastLaunchStatus.value.contains("не установлено"))
+      assertTrue(events.isEmpty())
+
+      // Case 3 (blank Window 1 + installed Window 2) toggles split and launches Window 2 adjacent
+      val case3Ok = CarLifeLauncherRepository.triggerSamsungStandardSplitFromSettings(
+        context = trackingContext,
+        firstPackage = "",
+        secondPackage = pkg2,
+        firstLabel = "",
+        secondLabel = "Музыка Case3"
+      )
+      assertTrue(case3Ok)
+      repeat(8) {
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        kotlinx.coroutines.delay(10L)
+      }
+      Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+      assertEquals(listOf("toggle", "start:$pkg2:adjacent=true"), events)
+    } finally {
+      CarLifeLauncherRepository.samsungSplitEnv = previousEnv
+    }
+  }
 }
-
-
-
-
-

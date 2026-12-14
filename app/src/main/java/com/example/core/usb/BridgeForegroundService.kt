@@ -1785,8 +1785,9 @@ class BridgeForegroundService : Service() {
                     usbTransport.state,
                     projectionManager.stats,
                     CarLifeAccessibilityService.currentForegroundPackageFlow,
-                    CarLifeAccessibilityService.isMediaProjectionDialogOpen
-                ) { transport, projStats, fgPkg, dialogOpen ->
+                    CarLifeAccessibilityService.isMediaProjectionDialogOpen,
+                    FloatingCockpitOverlayState.overlayDetachedRevision
+                ) { transport, projStats, fgPkg, dialogOpen, _ ->
                     arrayOf<Any?>(transport, projStats, fgPkg, dialogOpen)
                 }
             ) { _, _ -> Unit }.collect {
@@ -1848,7 +1849,8 @@ class BridgeForegroundService : Service() {
             action == ACTION_SET_VIDEO_SOURCE_MODE ||
             action == ACTION_STOP_PROJECTION ||
             action == ACTION_DISCONNECT_STOP ||
-            action == ACTION_START_AUTO_TEST
+            action == ACTION_START_AUTO_TEST ||
+            action == ACTION_UPDATE_SCREEN_KEEP_ALIVE
 
         if (!handlesProjectionExplicitly && hasStartedInitialProjection.compareAndSet(false, true)) {
             serviceScope.launch {

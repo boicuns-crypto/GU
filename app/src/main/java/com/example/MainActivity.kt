@@ -2905,11 +2905,16 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
     }
 
     val notifyServiceConfigChanged = {
-        if (state.isServiceRunning) {
+        val layoutNow = CarLifeUiLayoutPreferences.config.value
+        val needsAlwaysOverlayService =
+            layoutNow.floatingCockpitButtonEnabled &&
+                !layoutNow.floatingCockpitOnlyWhenUsbConnected &&
+                (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(context))
+        if (state.isServiceRunning || needsAlwaysOverlayService) {
             val intent = Intent(context, BridgeForegroundService::class.java).apply {
                 action = BridgeForegroundService.ACTION_UPDATE_SCREEN_KEEP_ALIVE
             }
-            safeStartService(context, intent)
+            safeStartService(context, intent, foreground = !state.isServiceRunning)
         }
     }
 

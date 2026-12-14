@@ -79,22 +79,31 @@ const val VW_LEFT_PANEL_WIDTH_PX = 250
  * - At `800×480` (`< 960 px`): returns `190 px` (`76%` left for Navigator instead of 31.25% occupied by 250px).
  */
 fun computeVwLeftPanelWidthPx(displayWidthPx: Int): Int = when {
-    displayWidthPx <= 0 || displayWidthPx >= 1150 -> VW_LEFT_PANEL_WIDTH_PX
+    displayWidthPx <= 0 -> VW_LEFT_PANEL_WIDTH_PX
+    displayWidthPx > 1440 -> kotlin.math.round((displayWidthPx * VW_LEFT_PANEL_WIDTH_PX.toFloat()) / 1280f)
+        .toInt()
+        .coerceIn(VW_LEFT_PANEL_WIDTH_PX, 420)
+    displayWidthPx >= 1150 -> VW_LEFT_PANEL_WIDTH_PX
     displayWidthPx >= 960 -> 220
     else -> 190
 }
 
 /**
  * Resolves the VW MIB3 Left Panel width in DP:
- * - On Head Unit displays (`density <= 1.5f`, i.e. 160–200 dpi), converts the exact pixel contract
- *   from [computeVwLeftPanelWidthPx] (`250 px` on `1280×720`) so Shizuku freeform bounds match pixel-for-pixel.
- * - On high-DPI phone displays (`density > 1.5f`, e.g. 3.0–3.5x), computes a responsive DP width
- *   (`212..250 dp`) so the left sidebar is never crushed to ~70–85 dp.
+ * - On Head Unit displays (`density <= 1.5f` on phone/standard HU, or `<= 2.25f` when [isHeadUnitDisplay] is true for `1920×1080 @ 300 dpi`),
+ *   converts the exact pixel contract from [computeVwLeftPanelWidthPx] (`250 px` on `1280×720`) so Shizuku freeform bounds match pixel-for-pixel.
+ * - On high-DPI phone displays (`density > maxHuDensity`), computes a responsive DP width (`212..250 dp`)
+ *   so the left sidebar is never crushed to ~70–85 dp.
  */
-fun resolveCockpitLeftPanelWidthDp(maxWidthDp: Float, density: Float): Float {
+fun resolveCockpitLeftPanelWidthDp(
+    maxWidthDp: Float,
+    density: Float,
+    isHeadUnitDisplay: Boolean = false
+): Float {
     val safeDensity = density.coerceAtLeast(1f)
     val safeMaxWidthDp = maxWidthDp.coerceAtLeast(320f)
-    return if (safeDensity <= 1.5f) {
+    val maxHuDensity = if (isHeadUnitDisplay) 2.25f else 1.5f
+    return if (safeDensity <= maxHuDensity) {
         val widthPx = (safeMaxWidthDp * safeDensity).toInt().coerceAtLeast(1)
         computeVwLeftPanelWidthPx(widthPx) / safeDensity
     } else {
@@ -104,12 +113,12 @@ fun resolveCockpitLeftPanelWidthDp(maxWidthDp: Float, density: Float): Float {
 
 /**
  * Permanent Volkswagen MIB3 Left Sidebar (`250.dp` wide out of `1280.dp`) shared across:
- * 1. Standard Cockpit mode (`Presentation`, right pane switches between 4×3 Grid and Yandex Maps WebView).
+ * 1. Standard Cockpit mode (`Presentation`, right pane switches between App Grid and Yandex Maps WebView).
  * 2. Cockpit + Shizuku mode (rendered inside `Presentation` on Launcher Grid AND inside
- *    `ShizukuLeftPanelOverlay` floating on `x = 0..panelWidth` above Yandex Navigator / 2GIS).
+ *    `ShizukuLeftPanelOverlay` floating on `x = 0..panelWidth` above Yandex Navigator).
  *
- * Adapts smoothly to both `1280×720` Head Unit height and compact phone landscape / `800×480` heights
- * without text ellipsis on «Домой» / «Назад» or media button overlaps.
+ * Adapts smoothly to all Head Unit resolutions (`800×480`, `1024×600`, `1280×720`, `1920×1080`)
+ * and compact phone landscape heights without text ellipsis or media button overlaps.
  */
 @Composable
 fun VwCockpitLeftPanel(
@@ -159,25 +168,25 @@ fun VwCockpitLeftPanel(
         border = BorderStroke(1.dp, colorScheme.outline)
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-            val isCompactHeight = maxHeight < 600.dp
+            val showSectionTabs = !isFloatingOverlay && onSelectTab != null && selectedTab != null
+            val isCompactHeight = maxHeight < if (showSectionTabs) 560.dp else 500.dp
             val isVeryCompactHeight = maxHeight < 420.dp
             val isNarrowPanel = panelWidthDp < 235
             val outerPadH = if (isNarrowPanel) 8.dp else 10.dp
-            val outerPadV = if (isCompactHeight) 8.dp else 12.dp
+            val outerPadV = if (isCompactHeight) 8.dp else 10.dp
             val blockGap = if (isVeryCompactHeight) 4.dp else if (isCompactHeight) 6.dp else 8.dp
             val clockSize = when {
                 isVeryCompactHeight -> 24.sp
-                isCompactHeight -> 28.sp
-                else -> 34.sp
+                isCompactHeight -> 26.sp
+                else -> 32.sp
             }
             val themeBtnSize = if (isCompactHeight) 44.dp else 48.dp
             val navKeyHeight = when {
-                isNarrowPanel -> 48.dp
+                isNarrowPanel -> 46.dp
                 isCompactHeight -> 44.dp
                 else -> 48.dp
             }
 
-            val showSectionTabs = !isFloatingOverlay && onSelectTab != null && selectedTab != null
             val stretchMediaWidget = !isCompactHeight && !isVeryCompactHeight
 
             Column(

@@ -144,6 +144,7 @@ class ShizukuLeftPanelOverlay(
             val panelWidthDp = (panelWidthPx / densityScale).toInt().coerceAtLeast(120)
             val displayHeightDp = (displayHeightPx / densityScale).toInt().coerceAtLeast(240)
             val fixedConfig = Configuration(baseDisplayCtx.resources.configuration).apply {
+                fontScale = 1.0f
                 densityDpi = targetDpi
                 screenWidthDp = panelWidthDp
                 screenHeightDp = displayHeightDp

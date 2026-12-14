@@ -663,12 +663,32 @@ class CockpitProjectionManager(
         presentationRefreshJob = null
         dismissPresentationSafely()
         resetTouchState()
-        val force16by9 = CarLifeUiLayoutPreferences.config.value.force16by9Format
+        val layoutCfg = CarLifeUiLayoutPreferences.config.value
+        val force16by9 = layoutCfg.force16by9Format
+        val st = _stats.value
+        val safeW = st.width.coerceAtLeast(DEFAULT_WIDTH)
+        val safeH = st.height.coerceAtLeast(DEFAULT_HEIGHT)
+        val targetMirrorDpi = CarLifeViewportCalculator.computeMirrorDensityDpi(
+            preset = layoutCfg.mirrorDpiPreset,
+            isMirroringMode = true
+        )
+        val activeVd = virtualDisplay
+        if (activeVd != null && virtualDisplayDpi != targetMirrorDpi) {
+            runCatching {
+                activeVd.resize(safeW, safeH, targetMirrorDpi)
+                virtualDisplayWidth = safeW
+                virtualDisplayHeight = safeH
+                virtualDisplayDpi = targetMirrorDpi
+            }.onFailure { err ->
+                Log.w(TAG, "Mirror broadcast VD resize to ${targetMirrorDpi}dpi skipped: ${err.message}")
+            }
+        }
         syncMirroringScaleConfig(force16by9)
         _stats.update { current ->
             val vdId = virtualDisplay?.display?.displayId ?: current.virtualDisplayId
-            val dpi = virtualDisplayDpi.takeIf { it > 0 } ?: current.virtualDisplayDpi
+            val dpi = virtualDisplayDpi.takeIf { it > 0 } ?: targetMirrorDpi
             current.copy(
+                virtualDisplayDpi = dpi,
                 activeCockpitWidget = "Зеркалирование экрана активно (${current.width}×${current.height} @ ${current.fps}fps, ${dpi}dpi)",
                 statusMessage = "Трансляция экрана телефона (MediaProjection): ${current.width}×${current.height} @ ${current.bitRateKbps} кбит/с (VD #$vdId)"
             )
@@ -689,12 +709,24 @@ class CockpitProjectionManager(
         CockpitUiStateController.navigateHomeInCockpit()
         isMirroringPhoneScreenBroadcast = false
         resetTouchState()
-        val display = virtualDisplay?.display
+        val vd = virtualDisplay
+        val display = vd?.display
         val st = _stats.value
         if (display != null && display.isValid && st.usingMediaProjection) {
             externalScope.launch(Dispatchers.Main.immediate) {
                 val safeW = st.width.coerceAtLeast(DEFAULT_WIDTH)
                 val safeH = st.height.coerceAtLeast(DEFAULT_HEIGHT)
+                val cockpitDpi = computeCockpitDensityDpi(safeW)
+                if (virtualDisplayDpi != cockpitDpi) {
+                    runCatching {
+                        vd.resize(safeW, safeH, cockpitDpi)
+                        virtualDisplayWidth = safeW
+                        virtualDisplayHeight = safeH
+                        virtualDisplayDpi = cockpitDpi
+                    }.onFailure { err ->
+                        Log.w(TAG, "Mirror cockpit VD resize to ${cockpitDpi}dpi skipped: ${err.message}")
+                    }
+                }
                 val attached = ensureMirroringCockpitPresentationAttached(
                     createdDisplay = display,
                     safeWidth = safeW,
@@ -705,8 +737,9 @@ class CockpitProjectionManager(
                     syncMirroringScaleConfig(CarLifeUiLayoutPreferences.config.value.force16by9Format)
                     _stats.update { current ->
                         current.copy(
+                            virtualDisplayDpi = cockpitDpi,
                             activeCockpitWidget = "Кокпит активен в режиме зеркалирования (VD #${display.displayId})",
-                            statusMessage = "Кокпит (Зеркалирование, VD #${display.displayId}): ${current.width}×${current.height}"
+                            statusMessage = "Кокпит (Зеркалирование, VD #${display.displayId}): ${current.width}×${current.height} @ ${cockpitDpi}dpi"
                         )
                     }
                     fullScreenGlScaler?.requestRedrawLastFrame()
@@ -1192,7 +1225,8 @@ class CockpitProjectionManager(
         val safeBitRate = bitRate.coerceIn(400_000, 12_000_000)
 
         val isMirrorTarget = targetAppMode == AppMode.MIRRORING || sourceMode == VideoSourceMode.SCREEN_MIRRORING
-        val effectiveDpi = if (isMirrorTarget) {
+        val isMirrorBroadcastActive = isMirrorTarget && isMirroringPhoneScreenBroadcast
+        val effectiveDpi = if (isMirrorBroadcastActive) {
             CarLifeViewportCalculator.computeMirrorDensityDpi(
                 preset = layoutCfg.mirrorDpiPreset,
                 isMirroringMode = true
@@ -1301,10 +1335,12 @@ class CockpitProjectionManager(
         var safeHeight = if (resolvedHeight in 272..2160) resolvedHeight else 720
         val safeFps = if (frameRate in 15..60) frameRate else 30
         val safeBitRate = bitRate.coerceIn(400_000, 12_000_000)
-        // Auto-select Cockpit / Shizuku VirtualDisplay DPI from HU width:
-        // <= 1024 -> 160 dpi, > 1024 (e.g. 1280x720) -> 200 dpi.
-        // Mirroring uses 180 dpi standard or selected MirrorDpiPreset (384 / 320 / 280 dpi) ONLY in Mirroring mode.
-        val effectiveDpi = if (targetAppMode == AppMode.MIRRORING || sourceMode == VideoSourceMode.SCREEN_MIRRORING) {
+        // Auto-select Cockpit / Shizuku VirtualDisplay DPI from HU width when CockpitPresentation is active:
+        // <= 1024 -> 160 dpi, 1025..1440 -> 200 dpi, > 1440 (e.g. 1920x1080) -> scaled proportionally (~300 dpi).
+        // Mirroring phone broadcast uses 180 dpi standard or selected MirrorDpiPreset (384 / 320 / 280 dpi).
+        val isMirrorBroadcastActive = (targetAppMode == AppMode.MIRRORING || sourceMode == VideoSourceMode.SCREEN_MIRRORING) &&
+            isMirroringPhoneScreenBroadcast
+        val effectiveDpi = if (isMirrorBroadcastActive) {
             val presetDpi = layoutCfg.mirrorDpiPreset.overrideDpi
             if (presetDpi != null) {
                 presetDpi
@@ -2435,8 +2471,9 @@ class CockpitProjectionManager(
                 return withContext(Dispatchers.Main.immediate) {
                     val baseDisplayContext = runCatching { appContext.createDisplayContext(display) }.getOrElse { appContext }
                     val effectiveDpi = computeCockpitDensityDpi(targetWidth)
-                    // Synchronize Presentation densityDpi (160 for <=1024, 200 for >1024) and exact encWidth x encHeight
+                    // Synchronize Presentation densityDpi, fontScale=1.0, and exact encWidth x encHeight
                     val fixedConfig = Configuration(baseDisplayContext.resources.configuration).apply {
+                        fontScale = 1.0f
                         densityDpi = effectiveDpi
                         screenWidthDp = (targetWidth * 160 / effectiveDpi).coerceAtLeast(320)
                         screenHeightDp = (targetHeight * 160 / effectiveDpi).coerceAtLeast(240)
@@ -3911,10 +3948,16 @@ class CockpitProjectionManager(
         /**
          * Auto-selects Cockpit / Cockpit+Shizuku VirtualDisplay DPI from the negotiated encoder width:
          * - `<= 1024` (e.g. `800×480`, `1024×600`, `1024×800`) → `160 dpi`
-         * - `> 1024` (e.g. `1280×720`) → `200 dpi`
+         * - `1025..1440` (e.g. `1280×720`) → `200 dpi`
+         * - `> 1440` (e.g. `1920×1080`) → scaled proportionally (`~300 dpi`) to keep identical DP geometry
          */
-        fun computeCockpitDensityDpi(encWidth: Int): Int =
-            if (encWidth <= 1024) FIXED_VIRTUAL_DISPLAY_DPI else HD_VIRTUAL_DISPLAY_DPI
+        fun computeCockpitDensityDpi(encWidth: Int): Int = when {
+            encWidth <= 1024 -> FIXED_VIRTUAL_DISPLAY_DPI
+            encWidth <= 1440 -> HD_VIRTUAL_DISPLAY_DPI
+            else -> kotlin.math.round((encWidth * HD_VIRTUAL_DISPLAY_DPI.toFloat()) / DEFAULT_WIDTH.toFloat())
+                .toInt()
+                .coerceIn(220, 320)
+        }
 
         /**
          * Computes the `fit-center` content rectangle of the smartphone physical screen inside the
@@ -4150,10 +4193,17 @@ class CockpitPresentation(
         super.onCreate(savedInstanceState)
         runCatching {
             window?.apply {
+                setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
+                setGravity(android.view.Gravity.TOP or android.view.Gravity.START)
                 setFlags(
-                    WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
-                    WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
+                    WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                    WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
                 )
+                decorView.setPadding(0, 0, 0, 0)
                 setLayout(targetWidth, targetHeight)
             }
         }

@@ -179,6 +179,9 @@ object FloatingCockpitOverlayState {
     private val _overlayPermissionRevision = MutableStateFlow(0L)
     val overlayPermissionRevision: StateFlow<Long> = _overlayPermissionRevision.asStateFlow()
 
+    private val _overlayDetachedRevision = MutableStateFlow(0L)
+    val overlayDetachedRevision: StateFlow<Long> = _overlayDetachedRevision.asStateFlow()
+
     fun setMainActivityVisible(visible: Boolean) {
         _isMainActivityVisible.value = visible
     }
@@ -208,12 +211,17 @@ object FloatingCockpitOverlayState {
         _overlayPermissionRevision.update { it + 1L }
     }
 
+    fun notifyOverlayDetachedExternally() {
+        _overlayDetachedRevision.update { it + 1L }
+    }
+
     fun resetForTest() {
         _isMainActivityVisible.value = false
         _hasExternalLaunchFromCockpit.value = false
         _isMediaProjectionPromptActive.value = false
         _returnToCockpitNonce.value = 0L
         _overlayPermissionRevision.value = 0L
+        _overlayDetachedRevision.value = 0L
     }
 }
 
@@ -287,9 +295,11 @@ class FloatingCockpitOverlay(
     private var lifecycleOwner: FloatingOverlayLifecycleOwner? = null
     private var attachedDisplayId: Int = Display.DEFAULT_DISPLAY
     private var attachedContext: Context? = null
+    @Volatile
+    private var hasDetachedExternally: Boolean = false
 
     val isShowing: Boolean
-        get() = rootContainer != null
+        get() = rootContainer != null && !hasDetachedExternally
 
     val rootView: View?
         get() = rootContainer
@@ -302,10 +312,15 @@ class FloatingCockpitOverlay(
     ): Boolean {
         usbConnectedState.value = isUsbConnected
 
-        if (rootContainer != null && attachedDisplayId == display.displayId) {
+        if (rootContainer != null &&
+            attachedDisplayId == display.displayId &&
+            !hasDetachedExternally
+        ) {
+            updatePositionFromConfig(xFraction, yFraction)
             return true
         }
         dismiss()
+        hasDetachedExternally = false
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(appContext)) {
             Log.w(TAG, "Cannot show FloatingCockpitOverlay: SYSTEM_ALERT_WINDOW not granted")
@@ -333,6 +348,7 @@ class FloatingCockpitOverlay(
                 val densityScale = (targetDpi.toFloat() / 160f).coerceAtLeast(1f)
                 val fixedConfig = Configuration(baseDisplayCtx.resources.configuration).apply {
                     densityDpi = targetDpi
+                    fontScale = 1.0f
                     screenWidthDp = (vdW / densityScale).toInt().coerceAtLeast(320)
                     screenHeightDp = (vdH / densityScale).toInt().coerceAtLeast(240)
                     smallestScreenWidthDp = minOf(screenWidthDp, screenHeightDp)
@@ -410,6 +426,7 @@ class FloatingCockpitOverlay(
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 overlayType,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                     WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
                 PixelFormat.TRANSLUCENT
@@ -573,6 +590,25 @@ class FloatingCockpitOverlay(
                 }
             }
             return super.onTouchEvent(event)
+        }
+
+        override fun onAttachedToWindow() {
+            super.onAttachedToWindow()
+            if (rootContainer === this) {
+                hasDetachedExternally = false
+            }
+        }
+
+        override fun onDetachedFromWindow() {
+            super.onDetachedFromWindow()
+            if (rootContainer === this) {
+                hasDetachedExternally = true
+                if (!isVirtualDisplay) {
+                    mainHandler.post {
+                        FloatingCockpitOverlayState.notifyOverlayDetachedExternally()
+                    }
+                }
+            }
         }
 
         override fun onConfigurationChanged(newConfig: Configuration?) {

@@ -96,6 +96,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -492,14 +493,14 @@ object CarLifeLauncherRepository {
         fun isSplitScreenActive(): Boolean
         suspend fun awaitForegroundPackage(packageName: String, timeoutMs: Long): Boolean
         fun performToggleSplitScreen(): Boolean
-        val primaryForegroundTimeoutMs: Long get() = 1_600L
-        val primarySettleDelayMs: Long get() = 220L
-        val splitEnterWaitPollCount: Int get() = 6
-        val splitEnterPollStepMs: Long get() = 75L
-        val splitSettleAfterEnterMs: Long get() = 160L
-        val alreadySplitDelayMs: Long get() = 280L
-        val singleToggleDelayMs: Long get() = 380L
-        val noA11ySecondLaunchDelayMs: Long get() = 320L
+        val primaryForegroundTimeoutMs: Long get() = 2_800L
+        val primarySettleDelayMs: Long get() = 240L
+        val splitEnterWaitPollCount: Int get() = 12
+        val splitEnterPollStepMs: Long get() = 80L
+        val splitSettleAfterEnterMs: Long get() = 200L
+        val alreadySplitDelayMs: Long get() = 300L
+        val singleToggleDelayMs: Long get() = 480L
+        val noA11ySecondLaunchDelayMs: Long get() = 360L
     }
 
     private val defaultSamsungSplitEnvironment = object : SamsungSplitEnvironment {
@@ -843,10 +844,24 @@ object CarLifeLauncherRepository {
         } catch (err: Throwable) {
             val appCtx = context.applicationContext
             if (appCtx != null && appCtx !== primaryFallbackCtx) {
-                appCtx.startActivity(launchIntent)
-            } else {
-                throw err
+                try {
+                    appCtx.startActivity(launchIntent)
+                    return
+                } catch (appErr: Throwable) {
+                    val a11yService = CarLifeAccessibilityService.instance
+                    if (a11yService != null && runCatching { a11yService.startActivity(launchIntent) }.isSuccess) {
+                        return
+                    }
+                    throw appErr
+                }
             }
+            val a11yService = CarLifeAccessibilityService.instance
+            if (a11yService != null && err !is SecurityException &&
+                runCatching { a11yService.startActivity(launchIntent) }.isSuccess
+            ) {
+                return
+            }
+            throw err
         }
     }
 
@@ -1051,44 +1066,58 @@ object CarLifeLauncherRepository {
                 activityName = primaryApp.activityName,
                 adjacent = false
             )
+            if (primaryIntent == null) {
+                val msg = "Приложение ${primaryApp.label} (${primaryApp.packageName}) не установлено"
+                _lastLaunchStatus.value = msg
+                showLaunchToast(context, msg)
+                return false
+            }
             val secondIntent = buildSamsungSplitIntent(
                 context = context,
                 packageName = companionPkg,
                 adjacent = true
             )
-            if (primaryIntent != null && secondIntent != null) {
-                pendingSplitLaunchJob?.cancel()
-                val alreadySplit = env.isActivityInMultiWindow(context) || env.isSplitScreenActive()
-                val primaryStarted = runCatching {
-                    startOnDefaultDisplayWithoutOptions(context, primaryIntent)
-                    true
-                }.onFailure { err ->
-                    Log.w(TAG, "Samsung split primary launch failed for ${primaryApp.packageName}: ${err.message}")
-                }.getOrDefault(false)
-                if (primaryStarted) {
-                    com.example.core.projection.FloatingCockpitOverlayState.markExternalLaunchFromCockpit()
-                    onMirroringPhoneBroadcastRequested?.invoke()
-                    _lastLaunchStatus.value = "Samsung Split-Screen: ${primaryApp.label} + $resolvedSecondName"
-                    pendingSplitLaunchJob = splitScope.launch {
-                        try {
-                            executeDualAppSplitSequence(
-                                context = context,
-                                primaryPackage = primaryApp.packageName,
-                                primaryLabel = primaryApp.label,
-                                secondIntent = secondIntent,
-                                secondLabel = resolvedSecondName,
-                                alreadySplitInitially = alreadySplit,
-                                env = env
-                            )
-                        } catch (ce: CancellationException) {
-                            throw ce
-                        } catch (t: Throwable) {
-                            Log.w(TAG, "Dual-app split orchestration failed: ${t.message}")
-                        }
-                    }
-                    return true
-                }
+            if (secondIntent == null) {
+                val msg = "Второе приложение ($resolvedSecondName) не установлено на смартфоне"
+                _lastLaunchStatus.value = msg
+                showLaunchToast(context, msg)
+                return false
             }
+            pendingSplitLaunchJob?.cancel()
+            val alreadySplit = env.isActivityInMultiWindow(context) || env.isSplitScreenActive()
+            val primaryStarted = runCatching {
+                startOnDefaultDisplayWithoutOptions(context, primaryIntent)
+                true
+            }.onFailure { err ->
+                Log.w(TAG, "Samsung split primary launch failed for ${primaryApp.packageName}: ${err.message}")
+            }.getOrDefault(false)
+            if (primaryStarted) {
+                com.example.core.projection.FloatingCockpitOverlayState.markExternalLaunchFromCockpit()
+                onMirroringPhoneBroadcastRequested?.invoke()
+                _lastLaunchStatus.value = "Samsung Split-Screen: ${primaryApp.label} + $resolvedSecondName"
+                pendingSplitLaunchJob = splitScope.launch {
+                    try {
+                        executeDualAppSplitSequence(
+                            context = context,
+                            primaryPackage = primaryApp.packageName,
+                            primaryLabel = primaryApp.label,
+                            secondIntent = secondIntent,
+                            secondLabel = resolvedSecondName,
+                            alreadySplitInitially = alreadySplit,
+                            env = env
+                        )
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "Dual-app split orchestration failed: ${t.message}")
+                    }
+                }
+                return true
+            }
+            val failMsg = "Не удалось запустить ${primaryApp.label} для разделения экрана"
+            _lastLaunchStatus.value = failMsg
+            showLaunchToast(context, failMsg)
+            return false
         }
 
         val adjacentIntent = buildSamsungSplitIntent(
@@ -1163,30 +1192,48 @@ object CarLifeLauncherRepository {
             false
         }
         if (cleanSecond.isNotBlank()) {
+            val secondName = resolveAppDisplayName(context, cleanSecond, secondLabel)
             val secondIntent = buildSamsungSplitIntent(context, cleanSecond, adjacent = true)
-            if (secondIntent != null) {
-                val delayMs = when {
-                    toggled -> env.singleToggleDelayMs
-                    alreadySplit -> 120L
-                    else -> 0L
-                }
-                pendingSplitLaunchJob?.cancel()
-                pendingSplitLaunchJob = splitScope.launch {
-                    try {
-                        if (delayMs > 0L) delay(delayMs)
-                        runCatching { startOnDefaultDisplayWithoutOptions(context, secondIntent) }
-                    } catch (ce: CancellationException) {
-                        throw ce
-                    } catch (t: Throwable) {
-                        Log.w(TAG, "Cockpit+App2 split launch error: ${t.message}")
-                    }
-                }
-                val secondName = resolveAppDisplayName(context, cleanSecond, secondLabel)
-                com.example.core.projection.FloatingCockpitOverlayState.markExternalLaunchFromCockpit()
-                onMirroringPhoneBroadcastRequested?.invoke()
-                _lastLaunchStatus.value = "Samsung Split-Screen: открыто окно $secondName"
-                return true
+            if (secondIntent == null) {
+                val msg = "Приложение $secondName ($cleanSecond) не установлено на смартфоне"
+                _lastLaunchStatus.value = msg
+                showLaunchToast(context, msg)
+                return false
             }
+            pendingSplitLaunchJob?.cancel()
+            pendingSplitLaunchJob = splitScope.launch {
+                try {
+                    if (toggled) {
+                        var becameSplit = false
+                        repeat(env.splitEnterWaitPollCount.coerceAtLeast(1)) {
+                            if (env.isSplitScreenActive()) {
+                                becameSplit = true
+                                return@repeat
+                            }
+                            delay(env.splitEnterPollStepMs)
+                        }
+                        if (becameSplit && env.splitSettleAfterEnterMs > 0L) {
+                            delay(env.splitSettleAfterEnterMs)
+                        } else if (!becameSplit && env.singleToggleDelayMs > 0L) {
+                            delay(env.singleToggleDelayMs)
+                        }
+                    } else if (alreadySplit && env.alreadySplitDelayMs > 0L) {
+                        delay(env.alreadySplitDelayMs)
+                    }
+                    runCatching { startOnDefaultDisplayWithoutOptions(context, secondIntent) }
+                        .onFailure { err ->
+                            Log.w(TAG, "Cockpit+App2 adjacent start failed: ${err.message}")
+                        }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Cockpit+App2 split launch error: ${t.message}")
+                }
+            }
+            com.example.core.projection.FloatingCockpitOverlayState.markExternalLaunchFromCockpit()
+            onMirroringPhoneBroadcastRequested?.invoke()
+            _lastLaunchStatus.value = "Samsung Split-Screen: открыто окно $secondName"
+            return true
         }
         if (toggled || alreadySplit) {
             onMirroringPhoneBroadcastRequested?.invoke()
@@ -1485,7 +1532,8 @@ fun CarLifeAppLauncherScreen(
             val isWideScreen = maxWidth >= 560.dp
             val targetLeftWidthDp = resolveCockpitLeftPanelWidthDp(
                 maxWidthDp = maxWidth.value,
-                density = density.density
+                density = density.density,
+                isHeadUnitDisplay = virtualDisplayId != Display.DEFAULT_DISPLAY || isShizukuMode
             ).dp
             val animatedLeftWidth by animateDpAsState(
                 targetValue = if (showAppsSidebar) targetLeftWidthDp else 0.dp,
@@ -2046,20 +2094,45 @@ private fun InstalledAppsGridPanel(
         border = BorderStroke(1.dp, colorScheme.outline)
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val isComfortHuScale = isWideScreen && maxHeight >= 520.dp && maxWidth >= 480.dp
+            val isCompactHuScale = isWideScreen && !isComfortHuScale && maxHeight >= 430.dp && maxWidth >= 420.dp
             val gridColumns = when {
-                maxWidth >= 420.dp -> 6
-                maxWidth >= 340.dp -> 5
-                isWideScreen -> 5
-                else -> 4
+                maxWidth >= 980.dp -> 6
+                isComfortHuScale && maxWidth >= 660.dp -> 5
+                isComfortHuScale -> 4
+                isCompactHuScale -> 4
+                maxWidth >= 360.dp -> 4
+                else -> 3
             }
+            val tileHeight = when {
+                isComfortHuScale -> 92.dp
+                isCompactHuScale -> 80.dp
+                else -> 68.dp
+            }
+            val tileIconSize = when {
+                isComfortHuScale -> 42.dp
+                isCompactHuScale -> 36.dp
+                else -> 30.dp
+            }
+            val tileFontSp = when {
+                isComfortHuScale -> 12.5f
+                isCompactHuScale -> 11.5f
+                else -> 11f
+            }
+            val gridGap = if (isComfortHuScale) 8.dp else if (isCompactHuScale) 7.dp else 6.dp
+            val actionSquareSize = if (isComfortHuScale) 38.dp else 34.dp
+            val scenarioChipMinHeight = if (isComfortHuScale) 44.dp else 40.dp
 
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                    .padding(
+                        horizontal = if (isComfortHuScale) 12.dp else 10.dp,
+                        vertical = if (isComfortHuScale) 10.dp else 8.dp
+                    ),
+                verticalArrangement = Arrangement.spacedBy(if (isComfortHuScale) 8.dp else 6.dp)
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(if (isComfortHuScale) 7.dp else 5.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -2069,7 +2142,7 @@ private fun InstalledAppsGridPanel(
                             text = "JETTA Connect",
                             style = MaterialTheme.typography.titleMedium.copy(
                                 fontWeight = FontWeight.SemiBold,
-                                fontSize = 15.sp
+                                fontSize = if (isComfortHuScale) 17.sp else 15.sp
                             ),
                             color = colorScheme.onSurface,
                             maxLines = 1,
@@ -2080,19 +2153,20 @@ private fun InstalledAppsGridPanel(
                         )
 
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            horizontalArrangement = Arrangement.spacedBy(if (isComfortHuScale) 6.dp else 5.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             FilterTabChip(
                                 label = "Авто",
                                 selected = isAutoTabSelected,
+                                largeScale = isComfortHuScale,
                                 testTag = "filter_auto_apps_chip",
                                 onClick = { onSelectFilter(LauncherFilterPreferences.FILTER_AUTO) }
                             )
                             if (isAutoTabSelected) {
                                 Surface(
                                     modifier = Modifier
-                                        .size(32.dp)
+                                        .size(actionSquareSize)
                                         .clip(RoundedCornerShape(9.dp))
                                         .clickable { showManageAutoAppsDialog = true }
                                         .testTag("manage_auto_apps_button"),
@@ -2105,7 +2179,7 @@ private fun InstalledAppsGridPanel(
                                             imageVector = Icons.Default.Add,
                                             contentDescription = "Добавить приложения во вкладку Авто",
                                             tint = colorScheme.primary,
-                                            modifier = Modifier.size(16.dp)
+                                            modifier = Modifier.size(if (isComfortHuScale) 19.dp else 16.dp)
                                         )
                                     }
                                 }
@@ -2113,12 +2187,13 @@ private fun InstalledAppsGridPanel(
                             FilterTabChip(
                                 label = "Все (${com.example.ui.theme.formatThousands(totalAppCount)})",
                                 selected = selectedFilter == LauncherFilterPreferences.FILTER_ALL,
+                                largeScale = isComfortHuScale,
                                 testTag = "filter_all_apps_chip",
                                 onClick = { onSelectFilter(LauncherFilterPreferences.FILTER_ALL) }
                             )
                             Surface(
                                 modifier = Modifier
-                                    .size(32.dp)
+                                    .size(actionSquareSize)
                                     .clip(RoundedCornerShape(9.dp))
                                     .clickable(onClick = onRefreshApps)
                                     .testTag("refresh_apps_button"),
@@ -2131,7 +2206,7 @@ private fun InstalledAppsGridPanel(
                                         imageVector = Icons.Default.Refresh,
                                         contentDescription = "Обновить список приложений",
                                         tint = vw.accentBlue,
-                                        modifier = Modifier.size(16.dp)
+                                        modifier = Modifier.size(if (isComfortHuScale) 19.dp else 16.dp)
                                     )
                                 }
                             }
@@ -2143,18 +2218,18 @@ private fun InstalledAppsGridPanel(
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("cockpit_scenarios_menu_row"),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(if (isComfortHuScale) 8.dp else 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Surface(
                             modifier = Modifier
                                 .widthIn(min = 48.dp)
-                                .heightIn(min = 40.dp)
-                                .clip(RoundedCornerShape(9.dp))
+                                .heightIn(min = scenarioChipMinHeight)
+                                .clip(RoundedCornerShape(10.dp))
                                 .clickable { showAddScenarioDialog = true }
                                 .testTag("add_scenario_button"),
                             color = colorScheme.primaryContainer.copy(alpha = 0.7f),
-                            shape = RoundedCornerShape(9.dp),
+                            shape = RoundedCornerShape(10.dp),
                             border = BorderStroke(1.dp, colorScheme.primary.copy(alpha = 0.6f))
                         ) {
                             Box(
@@ -2165,7 +2240,7 @@ private fun InstalledAppsGridPanel(
                                     imageVector = Icons.Default.Add,
                                     contentDescription = "Добавить разделение экрана",
                                     tint = colorScheme.primary,
-                                    modifier = Modifier.size(18.dp)
+                                    modifier = Modifier.size(if (isComfortHuScale) 20.dp else 18.dp)
                                 )
                             }
                         }
@@ -2174,7 +2249,7 @@ private fun InstalledAppsGridPanel(
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("cockpit_scenarios_bar"),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(if (isComfortHuScale) 8.dp else 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             lazyItems(
@@ -2183,16 +2258,19 @@ private fun InstalledAppsGridPanel(
                             ) { scenario ->
                                 Surface(
                                     modifier = Modifier
-                                        .heightIn(min = 40.dp)
-                                        .clip(RoundedCornerShape(9.dp))
+                                        .heightIn(min = scenarioChipMinHeight)
+                                        .clip(RoundedCornerShape(10.dp))
                                         .clickable { onLaunchScenario(scenario) }
                                         .testTag("scenario_chip_${scenario.id}"),
                                     color = colorScheme.surfaceVariant,
-                                    shape = RoundedCornerShape(9.dp),
+                                    shape = RoundedCornerShape(10.dp),
                                     border = BorderStroke(1.dp, colorScheme.outline)
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                        modifier = Modifier.padding(
+                                            horizontal = if (isComfortHuScale) 12.dp else 10.dp,
+                                            vertical = if (isComfortHuScale) 8.dp else 7.dp
+                                        ),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
@@ -2200,12 +2278,13 @@ private fun InstalledAppsGridPanel(
                                             imageVector = Icons.Default.PlayArrow,
                                             contentDescription = null,
                                             tint = vw.accentBlue,
-                                            modifier = Modifier.size(14.dp)
+                                            modifier = Modifier.size(if (isComfortHuScale) 16.dp else 14.dp)
                                         )
                                         Text(
                                             text = scenario.name,
                                             style = MaterialTheme.typography.labelSmall.copy(
                                                 fontFamily = FontFamily.SansSerif,
+                                                fontSize = if (isComfortHuScale) 12.5.sp else 11.5.sp,
                                                 fontWeight = FontWeight.SemiBold
                                             ),
                                             color = colorScheme.onSurface,
@@ -2217,7 +2296,7 @@ private fun InstalledAppsGridPanel(
                                                 contentDescription = "Удалить сценарий ${scenario.name}",
                                                 tint = colorScheme.onSurfaceVariant,
                                                 modifier = Modifier
-                                                    .size(16.dp)
+                                                    .size(if (isComfortHuScale) 18.dp else 16.dp)
                                                     .clip(CircleShape)
                                                     .clickable { onDeleteScenario(scenario.id) }
                                                     .testTag("delete_scenario_${scenario.id}")
@@ -2260,7 +2339,7 @@ private fun InstalledAppsGridPanel(
                                 imageVector = CockpitIcons.AppsGrid,
                                 contentDescription = "Загрузка приложений",
                                 tint = vw.accentBlue,
-                                modifier = Modifier.size(32.dp)
+                                modifier = Modifier.size(36.dp)
                             )
                             Text(
                                 text = "Загрузка приложений смартфона...",
@@ -2277,8 +2356,8 @@ private fun InstalledAppsGridPanel(
                             .weight(1f)
                             .testTag("installed_apps_grid"),
                         contentPadding = PaddingValues(1.dp),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                        horizontalArrangement = Arrangement.spacedBy(gridGap),
+                        verticalArrangement = Arrangement.spacedBy(gridGap)
                     ) {
                         items(
                             items = apps,
@@ -2286,6 +2365,9 @@ private fun InstalledAppsGridPanel(
                         ) { app ->
                             AppLauncherTile(
                                 app = app,
+                                tileHeight = tileHeight,
+                                iconSize = tileIconSize,
+                                fontSizeSp = tileFontSp,
                                 onClick = { onLaunchApp(app) }
                             )
                         }
@@ -2293,6 +2375,9 @@ private fun InstalledAppsGridPanel(
                         if (isAutoTabSelected) {
                             item(key = "add_auto_app_tile") {
                                 AddAutoAppGridTile(
+                                    tileHeight = tileHeight,
+                                    iconSize = tileIconSize,
+                                    fontSizeSp = tileFontSp,
                                     onClick = { showManageAutoAppsDialog = true }
                                 )
                             }
@@ -2327,31 +2412,34 @@ private fun InstalledAppsGridPanel(
 
 @Composable
 private fun AddAutoAppGridTile(
+    tileHeight: Dp = 92.dp,
+    iconSize: Dp = 42.dp,
+    fontSizeSp: Float = 12.5f,
     onClick: () -> Unit
 ) {
     val colorScheme = MaterialTheme.colorScheme
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .height(56.dp)
-            .clip(RoundedCornerShape(10.dp))
+            .height(tileHeight)
+            .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
             .testTag("add_auto_app_tile"),
         color = colorScheme.primaryContainer.copy(alpha = 0.45f),
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(12.dp),
         border = BorderStroke(1.dp, colorScheme.primary.copy(alpha = 0.55f))
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 3.dp, vertical = 3.dp),
+                .padding(horizontal = 6.dp, vertical = 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
             Box(
                 modifier = Modifier
-                    .size(26.dp)
-                    .clip(RoundedCornerShape(7.dp))
+                    .size(iconSize)
+                    .clip(RoundedCornerShape(10.dp))
                     .background(colorScheme.primary.copy(alpha = 0.14f)),
                 contentAlignment = Alignment.Center
             ) {
@@ -2359,17 +2447,17 @@ private fun AddAutoAppGridTile(
                     imageVector = Icons.Default.Add,
                     contentDescription = "Добавить приложение во вкладку Авто",
                     tint = colorScheme.primary,
-                    modifier = Modifier.size(17.dp)
+                    modifier = Modifier.size((iconSize.value * 0.58f).dp)
                 )
             }
-            Spacer(modifier = Modifier.height(3.dp))
+            Spacer(modifier = Modifier.height(5.dp))
             Text(
                 text = "Добавить",
                 style = MaterialTheme.typography.labelSmall.copy(
                     fontFamily = FontFamily.SansSerif,
                     fontWeight = FontWeight.SemiBold,
-                    fontSize = 10.sp,
-                    lineHeight = 11.5.sp
+                    fontSize = fontSizeSp.sp,
+                    lineHeight = (fontSizeSp + 2f).sp
                 ),
                 color = colorScheme.primary,
                 maxLines = 1,
@@ -2567,10 +2655,34 @@ private fun CreateSplitScenarioDialog(
     val colorScheme = MaterialTheme.colorScheme
     var searchQuery by remember { mutableStateOf("") }
     var editingSlot by remember { mutableIntStateOf(1) }
-    var firstPkg by remember { mutableStateOf(SplitScreenPairPreferences.PKG_YANDEX_MAPS) }
-    var firstLabel by remember { mutableStateOf("Яндекс Карты") }
-    var secondPkg by remember { mutableStateOf(SplitScreenPairPreferences.PKG_YANDEX_MUSIC) }
-    var secondLabel by remember { mutableStateOf("Яндекс Музыка") }
+    val initialFirst = remember(installedApps) {
+        installedApps.firstOrNull { it.packageName == SplitScreenPairPreferences.PKG_YANDEX_MAPS }
+            ?: installedApps.firstOrNull()
+    }
+    val initialSecond = remember(installedApps, initialFirst) {
+        installedApps.firstOrNull {
+            it.packageName == SplitScreenPairPreferences.PKG_YANDEX_MUSIC &&
+                it.packageName != initialFirst?.packageName
+        } ?: installedApps.firstOrNull { it.packageName != initialFirst?.packageName }
+    }
+    var firstPkg by remember {
+        mutableStateOf(initialFirst?.packageName ?: SplitScreenPairPreferences.PKG_YANDEX_MAPS)
+    }
+    var firstLabel by remember {
+        mutableStateOf(initialFirst?.label ?: "Яндекс Карты")
+    }
+    var secondPkg by remember {
+        mutableStateOf(
+            initialSecond?.packageName
+                ?: if (initialFirst == null) SplitScreenPairPreferences.PKG_YANDEX_MUSIC else ""
+        )
+    }
+    var secondLabel by remember {
+        mutableStateOf(
+            initialSecond?.label
+                ?: if (initialFirst == null) "Яндекс Музыка" else "Только 1 окно"
+        )
+    }
 
     val filtered = remember(installedApps, searchQuery) {
         val q = searchQuery.trim().lowercase()
@@ -2864,27 +2976,27 @@ private fun SplitScreenWorkspacePane(
                     OutlinedButton(
                         onClick = onToggleRatio,
                         shape = RoundedCornerShape(8.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         modifier = Modifier
-                            .heightIn(min = 38.dp)
+                            .heightIn(min = 44.dp)
                             .testTag("split_toggle_ratio_btn")
                     ) {
-                        Text(ratioLabel, style = MaterialTheme.typography.labelSmall)
+                        Text(ratioLabel, style = MaterialTheme.typography.labelMedium)
                     }
                     OutlinedButton(
                         onClick = onSwapSides,
                         shape = RoundedCornerShape(8.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         modifier = Modifier
-                            .heightIn(min = 38.dp)
+                            .heightIn(min = 44.dp)
                             .testTag("split_swap_sides_btn")
                     ) {
-                        Text("⇄", style = MaterialTheme.typography.labelSmall)
+                        Text("⇄", style = MaterialTheme.typography.labelMedium)
                     }
                     IconButton(
                         onClick = onCloseToGrid,
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(44.dp)
                             .testTag("split_close_btn")
                     ) {
                         Icon(
@@ -3080,12 +3192,14 @@ private fun SplitSlotContentCard(
 private fun FilterTabChip(
     label: String,
     selected: Boolean,
+    largeScale: Boolean = false,
     testTag: String,
     onClick: () -> Unit
 ) {
     val colorScheme = MaterialTheme.colorScheme
     Surface(
         modifier = Modifier
+            .heightIn(min = if (largeScale) 38.dp else 34.dp)
             .clip(RoundedCornerShape(9.dp))
             .clickable(onClick = onClick)
             .testTag(testTag),
@@ -3093,21 +3207,30 @@ private fun FilterTabChip(
         shape = RoundedCornerShape(9.dp),
         border = BorderStroke(1.dp, if (selected) colorScheme.primary else colorScheme.outline)
     ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall.tabular().copy(
-                fontFamily = FontFamily.SansSerif,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-            ),
-            color = if (selected) colorScheme.onPrimary else colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
-        )
+        Box(contentAlignment = Alignment.Center) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.tabular().copy(
+                    fontFamily = FontFamily.SansSerif,
+                    fontSize = if (largeScale) 12.5.sp else 11.5.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                ),
+                color = if (selected) colorScheme.onPrimary else colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(
+                    horizontal = if (largeScale) 12.dp else 9.dp,
+                    vertical = if (largeScale) 7.dp else 5.dp
+                )
+            )
+        }
     }
 }
 
 @Composable
 private fun AppLauncherTile(
     app: InstalledAppInfo,
+    tileHeight: Dp = 92.dp,
+    iconSize: Dp = 42.dp,
+    fontSizeSp: Float = 12.5f,
     onClick: () -> Unit
 ) {
     val colorScheme = MaterialTheme.colorScheme
@@ -3116,12 +3239,12 @@ private fun AppLauncherTile(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .height(56.dp)
-            .clip(RoundedCornerShape(10.dp))
+            .height(tileHeight)
+            .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
             .testTag("app_tile_${app.packageName}"),
         color = colorScheme.surface,
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(12.dp),
         border = BorderStroke(
             width = 1.dp,
             color = colorScheme.outline
@@ -3130,7 +3253,7 @@ private fun AppLauncherTile(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 3.dp, vertical = 3.dp),
+                .padding(horizontal = 6.dp, vertical = 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
@@ -3139,15 +3262,15 @@ private fun AppLauncherTile(
                     bitmap = app.iconBitmap,
                     contentDescription = app.label,
                     modifier = Modifier
-                        .size(26.dp)
-                        .clip(RoundedCornerShape(7.dp)),
+                        .size(iconSize)
+                        .clip(RoundedCornerShape(10.dp)),
                     contentScale = ContentScale.Fit
                 )
             } else {
                 Box(
                     modifier = Modifier
-                        .size(26.dp)
-                        .clip(RoundedCornerShape(7.dp))
+                        .size(iconSize)
+                        .clip(RoundedCornerShape(10.dp))
                         .background(colorScheme.surfaceVariant),
                     contentAlignment = Alignment.Center
                 ) {
@@ -3155,20 +3278,20 @@ private fun AppLauncherTile(
                         imageVector = CockpitIcons.AppsGrid,
                         contentDescription = app.label,
                         tint = vw.accentBlue,
-                        modifier = Modifier.size(16.dp)
+                        modifier = Modifier.size((iconSize.value * 0.56f).dp)
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.height(3.dp))
+            Spacer(modifier = Modifier.height(5.dp))
 
             Text(
                 text = app.label,
                 style = MaterialTheme.typography.labelSmall.copy(
                     fontFamily = FontFamily.SansSerif,
                     fontWeight = FontWeight.Medium,
-                    fontSize = 10.sp,
-                    lineHeight = 11.5.sp
+                    fontSize = fontSizeSp.sp,
+                    lineHeight = (fontSizeSp + 2f).sp
                 ),
                 color = colorScheme.onSurface,
                 maxLines = 2,
