@@ -463,6 +463,9 @@ class CockpitProjectionManager(
     private var lastCockpitMoveY: Float = Float.NaN
     private var lastShizukuMoveX: Float = Float.NaN
     private var lastShizukuMoveY: Float = Float.NaN
+    private var lastPresentedTapUpElapsedMs: Long = 0L
+    private var lastPresentedTapUpX: Float = Float.NaN
+    private var lastPresentedTapUpY: Float = Float.NaN
 
     @Volatile
     internal var isMirrorTouchSequenceActive: Boolean = false
@@ -1000,6 +1003,9 @@ class CockpitProjectionManager(
         lastShizukuMoveY = Float.NaN
         shizukuTouchDownTarget = ShizukuTouchTarget.NONE
         lastMirrorTouchStatsUpdateMs = 0L
+        lastPresentedTapUpElapsedMs = 0L
+        lastPresentedTapUpX = Float.NaN
+        lastPresentedTapUpY = Float.NaN
         CarLifeAccessibilityService.instance?.resetGestureState()
     }
 
@@ -2915,6 +2921,22 @@ class CockpitProjectionManager(
                 }
 
                 val diagLine = "HU(${packet.rawX}, ${packet.rawY}) → Target(${scaledX.toInt()}, ${scaledY.toInt()}) [Кокпит + Shizuku]"
+                val nowElapsedMs = SystemClock.elapsedRealtime()
+                val isTrailingDuplicateSyntheticClick =
+                    packet.synthesizeClickUp &&
+                        !packet.isDoubleClick &&
+                        !packet.isLongPress &&
+                        CarLifeAccessibilityService.isDuplicateTrailingTap(
+                            lastTapElapsedMs = lastPresentedTapUpElapsedMs,
+                            lastTapX = lastPresentedTapUpX,
+                            lastTapY = lastPresentedTapUpY,
+                            candidateX = scaledX,
+                            candidateY = scaledY,
+                            nowElapsedMs = nowElapsedMs
+                        )
+                if (isTrailingDuplicateSyntheticClick) {
+                    return@withContext false
+                }
                 if (directPanelView != null) {
                     val dispatched = dispatchSynthesizedMotionEvent(
                         decorView = directPanelView,
@@ -2935,6 +2957,14 @@ class CockpitProjectionManager(
                             x = localX,
                             y = localY
                         )
+                    }
+                    if ((packet.androidAction == MotionEvent.ACTION_UP || packet.synthesizeClickUp) &&
+                        !packet.isDoubleClick &&
+                        !packet.isLongPress
+                    ) {
+                        lastPresentedTapUpElapsedMs = nowElapsedMs
+                        lastPresentedTapUpX = scaledX
+                        lastPresentedTapUpY = scaledY
                     }
                     _stats.update {
                         it.copy(
@@ -2967,6 +2997,14 @@ class CockpitProjectionManager(
                         eventTime = upTime,
                         displayId = vDisplayId
                     )
+                }
+                if ((packet.androidAction == MotionEvent.ACTION_UP || packet.synthesizeClickUp) &&
+                    !packet.isDoubleClick &&
+                    !packet.isLongPress
+                ) {
+                    lastPresentedTapUpElapsedMs = nowElapsedMs
+                    lastPresentedTapUpX = scaledX
+                    lastPresentedTapUpY = scaledY
                 }
 
                 val shizukuStatusMsg = if (shizukuDispatched) {
@@ -3019,6 +3057,23 @@ class CockpitProjectionManager(
             } else if (packet.androidAction == MotionEvent.ACTION_UP || packet.androidAction == MotionEvent.ACTION_CANCEL) {
                 lastCockpitMoveX = Float.NaN
                 lastCockpitMoveY = Float.NaN
+            }
+
+            val nowElapsedMs = SystemClock.elapsedRealtime()
+            val isTrailingDuplicateSyntheticClick =
+                packet.synthesizeClickUp &&
+                    !packet.isDoubleClick &&
+                    !packet.isLongPress &&
+                    CarLifeAccessibilityService.isDuplicateTrailingTap(
+                        lastTapElapsedMs = lastPresentedTapUpElapsedMs,
+                        lastTapX = lastPresentedTapUpX,
+                        lastTapY = lastPresentedTapUpY,
+                        candidateX = scaledX,
+                        candidateY = scaledY,
+                        nowElapsedMs = nowElapsedMs
+                    )
+            if (isTrailingDuplicateSyntheticClick) {
+                return@withContext false
             }
 
             var viewDispatched = false
@@ -3081,6 +3136,14 @@ class CockpitProjectionManager(
                     currentSurfaceHeight.toFloat(),
                     vDisplayId
                 )
+            }
+            if ((packet.androidAction == MotionEvent.ACTION_UP || packet.synthesizeClickUp) &&
+                !packet.isDoubleClick &&
+                !packet.isLongPress
+            ) {
+                lastPresentedTapUpElapsedMs = nowElapsedMs
+                lastPresentedTapUpX = scaledX
+                lastPresentedTapUpY = scaledY
             }
 
             val diagLine = "HU(${packet.rawX}, ${packet.rawY}) → Target(${scaledX.toInt()}, ${scaledY.toInt()}) [Кокпит]"

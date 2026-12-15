@@ -23,6 +23,7 @@ import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import androidx.annotation.VisibleForTesting
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.delay
@@ -64,6 +65,9 @@ class CarLifeAccessibilityService : AccessibilityService() {
     private var touchDownUptimeMs: Long = 0L
     private var isTrackingGesture: Boolean = false
     private val movementPoints = ArrayList<Pair<Float, Float>>(64)
+    private var lastDispatchedTapElapsedMs: Long = 0L
+    private var lastDispatchedTapX: Float = Float.NaN
+    private var lastDispatchedTapY: Float = Float.NaN
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val autoConfirmInProgress = AtomicBoolean(false)
@@ -196,12 +200,13 @@ class CarLifeAccessibilityService : AccessibilityService() {
 
     private fun findFirstMatchingNode(
         root: AccessibilityNodeInfo,
+        maxTraverseNodes: Int = MAX_TRAVERSE_NODES,
         predicate: (AccessibilityNodeInfo) -> Boolean
     ): AccessibilityNodeInfo? {
         val queue = ArrayDeque<AccessibilityNodeInfo>()
         queue.add(root)
         var visited = 0
-        while (queue.isNotEmpty() && visited < MAX_TRAVERSE_NODES) {
+        while (queue.isNotEmpty() && visited < maxTraverseNodes) {
             val current = queue.removeFirst()
             visited++
             if (predicate(current)) return current
@@ -219,6 +224,56 @@ class CarLifeAccessibilityService : AccessibilityService() {
         var depth = 0
         while (target != null && depth < 4) {
             if (target.isClickable && target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                return true
+            }
+            target = target.parent
+            depth++
+        }
+        return false
+    }
+
+    private fun clickSmallHeaderNodeOrParent(
+        node: AccessibilityNodeInfo,
+        screenWidth: Int,
+        screenHeight: Int
+    ): Boolean {
+        val maxW = (screenWidth.coerceAtLeast(1) * 0.48f).toInt()
+        val maxH = (screenHeight.coerceAtLeast(1) * 0.24f).toInt()
+        var target: AccessibilityNodeInfo? = node
+        var depth = 0
+        val bounds = Rect()
+        while (target != null && depth < 4) {
+            val id = runCatching { target.viewIdResourceName }.getOrNull().orEmpty().lowercase()
+            if (id.contains("task_view") ||
+                id.contains("snapshot") ||
+                id.contains("thumbnail") ||
+                id.contains("task_card")
+            ) {
+                break
+            }
+            target.getBoundsInScreen(bounds)
+            val fitsHeader = bounds.width() in 1..maxW && bounds.height() in 1..maxH
+            if (target.isClickable && fitsHeader && target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                return true
+            }
+            target = target.parent
+            depth++
+        }
+        return false
+    }
+
+    private fun clickMenuItemNodeOrParent(
+        node: AccessibilityNodeInfo,
+        screenHeight: Int
+    ): Boolean {
+        val maxH = (screenHeight.coerceAtLeast(1) * 0.25f).toInt()
+        var target: AccessibilityNodeInfo? = node
+        var depth = 0
+        val bounds = Rect()
+        while (target != null && depth < 4) {
+            target.getBoundsInScreen(bounds)
+            val fitsMenu = bounds.height() in 1..maxH
+            if (target.isClickable && fitsMenu && target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
                 return true
             }
             target = target.parent
@@ -247,6 +302,29 @@ class CarLifeAccessibilityService : AccessibilityService() {
         movementPoints.clear()
     }
 
+    @VisibleForTesting
+    internal fun resetTapDeduplicationForTesting() {
+        lastDispatchedTapElapsedMs = 0L
+        lastDispatchedTapX = Float.NaN
+        lastDispatchedTapY = Float.NaN
+    }
+
+    private fun recordTapDispatch(x: Float, y: Float) {
+        lastDispatchedTapElapsedMs = SystemClock.elapsedRealtime()
+        lastDispatchedTapX = x
+        lastDispatchedTapY = y
+    }
+
+    private fun isDuplicateTrailingSyntheticTap(x: Float, y: Float): Boolean =
+        isDuplicateTrailingTap(
+            lastTapElapsedMs = lastDispatchedTapElapsedMs,
+            lastTapX = lastDispatchedTapX,
+            lastTapY = lastDispatchedTapY,
+            candidateX = x,
+            candidateY = y,
+            nowElapsedMs = SystemClock.elapsedRealtime()
+        )
+
     override fun onInterrupt() {
         resetGestureState()
     }
@@ -261,6 +339,7 @@ class CarLifeAccessibilityService : AccessibilityService() {
         mainHandler.removeCallbacksAndMessages(null)
         autoConfirmInProgress.set(false)
         resetGestureState()
+        resetTapDeduplicationForTesting()
         return super.onUnbind(intent)
     }
 
@@ -274,6 +353,7 @@ class CarLifeAccessibilityService : AccessibilityService() {
         mainHandler.removeCallbacksAndMessages(null)
         autoConfirmInProgress.set(false)
         resetGestureState()
+        resetTapDeduplicationForTesting()
         super.onDestroy()
     }
 
@@ -494,12 +574,21 @@ class CarLifeAccessibilityService : AccessibilityService() {
         }
         if (synthesizeClickUp) {
             resetGestureState()
-            return injectTap(
+            if (isDuplicateTrailingSyntheticTap(safeX, safeY)) {
+                Log.d(
+                    TAG,
+                    "0x0006 skipped duplicate trailing SINGLE_CLICK at (${safeX.toInt()},${safeY.toInt()})"
+                )
+                return false
+            }
+            val tapped = injectTap(
                 displayId = displayId,
                 x = safeX,
                 y = safeY,
                 durationMs = touchCfg.tapDurationMs
             )
+            recordTapDispatch(safeX, safeY)
+            return tapped
         }
 
         val nowUptimeMs = SystemClock.uptimeMillis()
@@ -553,12 +642,14 @@ class CarLifeAccessibilityService : AccessibilityService() {
 
             MotionEvent.ACTION_UP -> {
                 if (!isTrackingGesture) {
-                    injectTap(
+                    val tapped = injectTap(
                         displayId = displayId,
                         x = safeX,
                         y = safeY,
                         durationMs = touchCfg.tapDurationMs
                     )
+                    recordTapDispatch(safeX, safeY)
+                    tapped
                 } else {
                     isTrackingGesture = false
                     movementPoints.add(safeX to safeY)
@@ -573,12 +664,14 @@ class CarLifeAccessibilityService : AccessibilityService() {
                         tapSlopPx = touchCfg.tapSlopPx
                     )
                     val result = if (isTap) {
-                        injectTap(
+                        val tapped = injectTap(
                             displayId = displayId,
                             x = safeX,
                             y = safeY,
                             durationMs = touchCfg.tapDurationMs
                         )
+                        recordTapDispatch(safeX, safeY)
+                        tapped
                     } else {
                         val swipeDurationMs = computeSwipeDurationMs(
                             downTimeMs = touchDownUptimeMs,
@@ -728,13 +821,14 @@ class CarLifeAccessibilityService : AccessibilityService() {
         if (!openedRecents) return false
 
         var recentsRoots: List<AccessibilityNodeInfo> = emptyList()
-        repeat(14) {
+        repeat(16) {
             delay(70L)
             val roots = collectAccessibleRoots()
             val hasRecentsUi = roots.any { matchesRecentsPackage(it.packageName?.toString()) } ||
                 findVisibleSplitScreenMenuNode(roots) != null
             if (hasRecentsUi) {
-                recentsRoots = roots
+                delay(180L)
+                recentsRoots = collectAccessibleRoots()
                 return@repeat
             }
         }
@@ -744,14 +838,14 @@ class CarLifeAccessibilityService : AccessibilityService() {
 
         // Case A: Split-screen chip/button is directly exposed in Recents
         var splitMenuNode = findVisibleSplitScreenMenuNode(recentsRoots)
+        val (screenW, screenH) = runCatching { getPhysicalScreenSize() }.getOrDefault(1080 to 2340)
         if (splitMenuNode != null) {
-            if (clickNodeOrParent(splitMenuNode) || tapNodeBoundsFallback(splitMenuNode)) {
-                if (awaitSplitScreenActivated(timeoutMs = 1_100L)) return true
+            if (clickMenuItemNodeOrParent(splitMenuNode, screenH) || tapNodeBoundsFallback(splitMenuNode)) {
+                if (awaitSplitScreenActivated(timeoutMs = 1_400L)) return true
             }
         }
 
-        // Case B: Samsung One UI Recents — tap task header/app icon to open task popup menu
-        val (screenW, screenH) = runCatching { getPhysicalScreenSize() }.getOrDefault(1080 to 2340)
+        // Case B: Samsung One UI Recents — tap ONLY the small task header/app icon (never the TaskView card!)
         val iconTrigger = findRecentsTaskMenuTrigger(
             roots = recentsRoots,
             targetLabel = targetLabel,
@@ -759,12 +853,22 @@ class CarLifeAccessibilityService : AccessibilityService() {
             screenHeight = screenH
         )
         if (iconTrigger != null) {
-            val clickedIcon = clickNodeOrParent(iconTrigger) || tapNodeBoundsFallback(iconTrigger)
-            if (clickedIcon) {
-                repeat(10) {
-                    delay(90L)
+            val clickedHeader = clickSmallHeaderNodeOrParent(iconTrigger, screenW, screenH)
+            if (clickedHeader) {
+                repeat(9) {
+                    delay(80L)
                     splitMenuNode = findVisibleSplitScreenMenuNode(collectAccessibleRoots())
                     if (splitMenuNode != null) return@repeat
+                }
+            }
+            if (splitMenuNode == null) {
+                val tappedIcon = tapNodeBoundsFallback(iconTrigger)
+                if (tappedIcon) {
+                    repeat(10) {
+                        delay(85L)
+                        splitMenuNode = findVisibleSplitScreenMenuNode(collectAccessibleRoots())
+                        if (splitMenuNode != null) return@repeat
+                    }
                 }
             }
         }
@@ -782,8 +886,9 @@ class CarLifeAccessibilityService : AccessibilityService() {
         }
 
         if (splitMenuNode != null) {
-            val clickedMenu = clickNodeOrParent(splitMenuNode!!) || tapNodeBoundsFallback(splitMenuNode!!)
-            if (clickedMenu && awaitSplitScreenActivated(timeoutMs = 1_250L)) {
+            val clickedMenu = clickMenuItemNodeOrParent(splitMenuNode!!, screenH) ||
+                tapNodeBoundsFallback(splitMenuNode!!)
+            if (clickedMenu && awaitSplitScreenActivated(timeoutMs = 1_400L)) {
                 return true
             }
         }
@@ -803,17 +908,21 @@ class CarLifeAccessibilityService : AccessibilityService() {
     }
 
     private fun collectAccessibleRoots(): List<AccessibilityNodeInfo> = buildList {
-        runCatching { rootInActiveWindow }.getOrNull()?.let { add(it) }
-        runCatching { windows }.getOrNull()?.forEach { w ->
-            runCatching { w.root }.getOrNull()?.let { r ->
-                if (none { it === r }) add(r)
+        runCatching { windows }.getOrNull()
+            ?.sortedByDescending { w -> runCatching { w.layer }.getOrDefault(0) }
+            ?.forEach { w ->
+                runCatching { w.root }.getOrNull()?.let { r ->
+                    if (none { it === r }) add(r)
+                }
             }
+        runCatching { rootInActiveWindow }.getOrNull()?.let { r ->
+            if (none { it === r }) add(r)
         }
     }
 
     private fun findVisibleSplitScreenMenuNode(roots: List<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
         for (root in roots) {
-            val match = findFirstMatchingNode(root) { node ->
+            val match = findFirstMatchingNode(root, maxTraverseNodes = MAX_RECENTS_TRAVERSE_NODES) { node ->
                 if (!node.isVisibleToUser) return@findFirstMatchingNode false
                 val text = node.text?.toString()
                 val desc = node.contentDescription?.toString()
@@ -822,6 +931,35 @@ class CarLifeAccessibilityService : AccessibilityService() {
             if (match != null) return match
         }
         return null
+    }
+
+    private fun hasSmallClickableHeader(
+        node: AccessibilityNodeInfo,
+        screenWidth: Int,
+        screenHeight: Int
+    ): Boolean {
+        val maxW = (screenWidth.coerceAtLeast(1) * 0.48f).toInt()
+        val maxH = (screenHeight.coerceAtLeast(1) * 0.24f).toInt()
+        var current: AccessibilityNodeInfo? = node
+        var depth = 0
+        val b = Rect()
+        while (current != null && depth < 3) {
+            val id = runCatching { current.viewIdResourceName }.getOrNull().orEmpty().lowercase()
+            if (id.contains("task_view") ||
+                id.contains("snapshot") ||
+                id.contains("thumbnail") ||
+                id.contains("task_card")
+            ) {
+                break
+            }
+            current.getBoundsInScreen(b)
+            if (current.isClickable && b.width() in 1..maxW && b.height() in 1..maxH) {
+                return true
+            }
+            current = current.parent
+            depth++
+        }
+        return false
     }
 
     private fun findRecentsTaskMenuTrigger(
@@ -841,7 +979,7 @@ class CarLifeAccessibilityService : AccessibilityService() {
             val queue = ArrayDeque<AccessibilityNodeInfo>()
             queue.add(root)
             var visited = 0
-            while (queue.isNotEmpty() && visited < 260) {
+            while (queue.isNotEmpty() && visited < MAX_RECENTS_TRAVERSE_NODES) {
                 val node = queue.removeFirst()
                 visited++
                 val count = node.childCount
@@ -855,16 +993,20 @@ class CarLifeAccessibilityService : AccessibilityService() {
                 val viewId = runCatching { node.viewIdResourceName }.getOrNull()
                 val text = node.text?.toString()
                 val desc = node.contentDescription?.toString()
+                val clickableHeader = hasSmallClickableHeader(node, screenWidth, screenHeight) ||
+                    matchesTaskIconViewId(viewId)
                 val score = scoreRecentsTaskIconNode(
                     viewId = viewId,
                     text = text,
                     desc = desc,
-                    isClickable = node.isClickable || node.parent?.isClickable == true,
+                    isClickable = clickableHeader,
                     centerX = rect.centerX(),
                     centerY = rect.centerY(),
                     screenWidth = screenWidth,
                     screenHeight = screenHeight,
-                    targetLabel = cleanTargetLabel
+                    targetLabel = cleanTargetLabel,
+                    boundsWidth = rect.width(),
+                    boundsHeight = rect.height()
                 )
                 if (score > bestScore) {
                     bestScore = score
@@ -892,7 +1034,7 @@ class CarLifeAccessibilityService : AccessibilityService() {
             val queue = ArrayDeque<AccessibilityNodeInfo>()
             queue.add(root)
             var visited = 0
-            while (queue.isNotEmpty() && visited < 260) {
+            while (queue.isNotEmpty() && visited < MAX_RECENTS_TRAVERSE_NODES) {
                 val node = queue.removeFirst()
                 visited++
                 for (i in 0 until node.childCount) {
@@ -993,8 +1135,27 @@ class CarLifeAccessibilityService : AccessibilityService() {
         private const val STALE_GESTURE_TIMEOUT_MS = 8_000L
         private const val TAP_SLOP_PX_SQ = 256f // 16 px threshold
         private const val MAX_TRAVERSE_NODES = 180
+        private const val MAX_RECENTS_TRAVERSE_NODES = 600
         private const val AUTO_CONFIRM_DEBOUNCE_MS = 120L
+        internal const val DUPLICATE_SYNTHETIC_CLICK_WINDOW_MS = 220L
+        internal const val DUPLICATE_SYNTHETIC_CLICK_RADIUS_PX = 42f
         const val DEFAULT_AUTO_CONFIRM_WINDOW_MS = 12_000L
+
+        internal fun isDuplicateTrailingTap(
+            lastTapElapsedMs: Long,
+            lastTapX: Float,
+            lastTapY: Float,
+            candidateX: Float,
+            candidateY: Float,
+            nowElapsedMs: Long
+        ): Boolean {
+            if (lastTapElapsedMs <= 0L || lastTapX.isNaN() || lastTapY.isNaN()) return false
+            val dt = nowElapsedMs - lastTapElapsedMs
+            if (dt !in 0L..DUPLICATE_SYNTHETIC_CLICK_WINDOW_MS) return false
+            val dx = candidateX - lastTapX
+            val dy = candidateY - lastTapY
+            return (dx * dx + dy * dy) <= (DUPLICATE_SYNTHETIC_CLICK_RADIUS_PX * DUPLICATE_SYNTHETIC_CLICK_RADIUS_PX)
+        }
 
         private val POSITIVE_BUTTON_VIEW_IDS = listOf(
             "android:id/button1",
@@ -1141,17 +1302,35 @@ class CarLifeAccessibilityService : AccessibilityService() {
             centerY: Int,
             screenWidth: Int,
             screenHeight: Int,
-            targetLabel: String
+            targetLabel: String,
+            boundsWidth: Int = 0,
+            boundsHeight: Int = 0
         ): Int {
             if (!isClickable) return Int.MIN_VALUE
             if (isExcludedRecentsControl(viewId, text, desc)) return Int.MIN_VALUE
             val safeW = screenWidth.coerceAtLeast(1)
             val safeH = screenHeight.coerceAtLeast(1)
-            // Exclude top status/search strip and bottom Suggested Apps / navigation bar dock
-            if (centerY < (safeH * 0.06f) || centerY > (safeH * 0.80f)) {
+            val iconIdMatch = matchesTaskIconViewId(viewId)
+            val idLower = viewId?.trim()?.lowercase().orEmpty()
+            if (!iconIdMatch && (
+                    idLower.contains("snapshot") ||
+                        idLower.contains("thumbnail") ||
+                        idLower.contains("task_view") ||
+                        idLower.contains("task_card") ||
+                        idLower.contains("recents_item")
+                    )
+            ) {
                 return Int.MIN_VALUE
             }
-            val iconIdMatch = matchesTaskIconViewId(viewId)
+            if (boundsWidth > 0 && boundsHeight > 0 &&
+                (boundsWidth > (safeW * 0.44f).toInt() || boundsHeight > (safeH * 0.22f).toInt())
+            ) {
+                return Int.MIN_VALUE
+            }
+            // Exclude top status/search strip and bottom Suggested Apps / navigation bar dock
+            if (centerY < (safeH * 0.06f) || centerY > (safeH * 0.72f)) {
+                return Int.MIN_VALUE
+            }
             val cleanTarget = targetLabel.trim()
             val t = text?.trim().orEmpty()
             val d = desc?.trim().orEmpty()

@@ -4165,4 +4165,254 @@ class ExampleRobolectricTest {
       )
     )
   }
+
+  @Test
+  fun `scoreRecentsTaskIconNode rejects large TaskView card even with matching label`() {
+    val taskViewCardScore = CarLifeAccessibilityService.scoreRecentsTaskIconNode(
+      viewId = "com.sec.android.app.launcher:id/task_view",
+      text = null,
+      desc = "Яндекс Карты",
+      isClickable = true,
+      centerX = 540,
+      centerY = 1000,
+      screenWidth = 1080,
+      screenHeight = 2340,
+      targetLabel = "Яндекс Карты",
+      boundsWidth = 780,
+      boundsHeight = 1420
+    )
+    val unlabeledLargeSnapshotScore = CarLifeAccessibilityService.scoreRecentsTaskIconNode(
+      viewId = null,
+      text = null,
+      desc = "Яндекс Карты",
+      isClickable = true,
+      centerX = 540,
+      centerY = 980,
+      screenWidth = 1080,
+      screenHeight = 2340,
+      targetLabel = "Яндекс Карты",
+      boundsWidth = 740,
+      boundsHeight = 1280
+    )
+    val smallHeaderIconScore = CarLifeAccessibilityService.scoreRecentsTaskIconNode(
+      viewId = "com.sec.android.app.launcher:id/icon",
+      text = null,
+      desc = null,
+      isClickable = true,
+      centerX = 540,
+      centerY = 380,
+      screenWidth = 1080,
+      screenHeight = 2340,
+      targetLabel = "Яндекс Карты",
+      boundsWidth = 128,
+      boundsHeight = 128
+    )
+
+    assertEquals(Int.MIN_VALUE, taskViewCardScore)
+    assertEquals(Int.MIN_VALUE, unlabeledLargeSnapshotScore)
+    assertTrue(smallHeaderIconScore >= 500)
+  }
+
+  @Test
+  fun `samsung dual-app split aborts instead of launching App 2 full-screen when split toggle fails`() = kotlinx.coroutines.runBlocking {
+    val baseContext = ApplicationProvider.getApplicationContext<Context>()
+    val shadowPm = Shadows.shadowOf(baseContext.packageManager)
+    val pkg1 = "com.test.fail.app1"
+    val pkg2 = "com.test.fail.app2"
+    shadowPm.addResolveInfoForIntent(
+      Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(pkg1),
+      android.content.pm.ResolveInfo().apply {
+        activityInfo = ActivityInfo().apply {
+          packageName = pkg1
+          name = "$pkg1.MainActivity"
+          exported = true
+        }
+      }
+    )
+    shadowPm.addResolveInfoForIntent(
+      Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(pkg2),
+      android.content.pm.ResolveInfo().apply {
+        activityInfo = ActivityInfo().apply {
+          packageName = pkg2
+          name = "$pkg2.MainActivity"
+          exported = true
+        }
+      }
+    )
+
+    val startedPackages = mutableListOf<String>()
+    val trackingContext = object : ContextWrapper(baseContext) {
+      override fun getApplicationContext(): Context = this
+      override fun startActivity(intent: Intent?) {
+        val pkg = intent?.component?.packageName ?: intent?.`package`.orEmpty()
+        startedPackages.add(pkg)
+      }
+      override fun startActivity(intent: Intent?, options: Bundle?) {
+        startActivity(intent)
+      }
+    }
+
+    val failingEnv = object : CarLifeLauncherRepository.SamsungSplitEnvironment {
+      override fun isActivityInMultiWindow(context: Context): Boolean = false
+      override fun hasAccessibilityService(): Boolean = true
+      override fun isSplitScreenActive(): Boolean = false
+      override suspend fun awaitForegroundPackage(packageName: String, timeoutMs: Long): Boolean = true
+      override fun performToggleSplitScreen(): Boolean = false
+      override val primarySettleDelayMs: Long = 0L
+      override val splitEnterWaitPollCount: Int = 2
+      override val splitEnterPollStepMs: Long = 0L
+      override val splitSettleAfterEnterMs: Long = 0L
+      override val alreadySplitDelayMs: Long = 0L
+      override val singleToggleDelayMs: Long = 0L
+      override val noA11ySecondLaunchDelayMs: Long = 0L
+      override val duplicateTapCooldownMs: Long = 850L
+    }
+
+    val previousEnv = CarLifeLauncherRepository.samsungSplitEnv
+    CarLifeLauncherRepository.resetLaunchDebounceForTesting()
+    try {
+      CarLifeLauncherRepository.samsungSplitEnv = failingEnv
+      val primaryApp = InstalledAppInfo(
+        label = "Карты",
+        packageName = pkg1,
+        activityName = "$pkg1.MainActivity",
+        iconBitmap = null
+      )
+      val started = CarLifeLauncherRepository.launchInSamsungSplitScreen(
+        context = trackingContext,
+        primaryApp = primaryApp,
+        secondPackage = pkg2,
+        secondLabel = "Плеер"
+      )
+      assertTrue(started)
+
+      // Immediate duplicate tap must be deduplicated instead of launching App 1 twice
+      val duplicateTapStarted = CarLifeLauncherRepository.launchInSamsungSplitScreen(
+        context = trackingContext,
+        primaryApp = primaryApp,
+        secondPackage = pkg2,
+        secondLabel = "Плеер"
+      )
+      assertFalse(duplicateTapStarted)
+
+      repeat(8) {
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        kotlinx.coroutines.delay(15L)
+      }
+      Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+      assertEquals(listOf(pkg1), startedPackages)
+      assertTrue(CarLifeLauncherRepository.lastLaunchStatus.value.contains("не переключила"))
+    } finally {
+      CarLifeLauncherRepository.resetLaunchDebounceForTesting()
+      CarLifeLauncherRepository.samsungSplitEnv = previousEnv
+    }
+  }
+
+  @Test
+  fun `launcher repository cooldown and projection manager suppress duplicate rapid taps and trailing SINGLE_CLICK`() {
+    val baseContext = ApplicationProvider.getApplicationContext<Context>()
+    val shadowPm = Shadows.shadowOf(baseContext.packageManager)
+    val singlePkg = "com.test.dedup.single"
+    shadowPm.addResolveInfoForIntent(
+      Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(singlePkg),
+      android.content.pm.ResolveInfo().apply {
+        activityInfo = ActivityInfo().apply {
+          packageName = singlePkg
+          name = "$singlePkg.MainActivity"
+          exported = true
+        }
+      }
+    )
+
+    var startCount = 0
+    val trackingContext = object : ContextWrapper(baseContext) {
+      override fun getApplicationContext(): Context = this
+      override fun startActivity(intent: Intent?) {
+        startCount++
+      }
+      override fun startActivity(intent: Intent?, options: Bundle?) {
+        startActivity(intent)
+      }
+    }
+
+    val cooldownEnv = object : CarLifeLauncherRepository.SamsungSplitEnvironment {
+      override fun isActivityInMultiWindow(context: Context): Boolean = false
+      override fun hasAccessibilityService(): Boolean = false
+      override fun isSplitScreenActive(): Boolean = false
+      override suspend fun awaitForegroundPackage(packageName: String, timeoutMs: Long): Boolean = false
+      override fun performToggleSplitScreen(): Boolean = false
+      override val duplicateTapCooldownMs: Long = 850L
+    }
+
+    val previousEnv = CarLifeLauncherRepository.samsungSplitEnv
+    CarLifeLauncherRepository.resetLaunchDebounceForTesting()
+    CarLifeLauncherRepository.setAppLaunchMode(AppLaunchMode.SCREEN_MIRRORING)
+    val manager = CockpitProjectionManager(
+      context = baseContext,
+      onEncodedVideoNal = { _, _, _ -> }
+    )
+    try {
+      CarLifeLauncherRepository.samsungSplitEnv = cooldownEnv
+      val app = InstalledAppInfo(
+        label = "Навигатор",
+        packageName = singlePkg,
+        activityName = "$singlePkg.MainActivity",
+        iconBitmap = null
+      )
+      assertTrue(CarLifeLauncherRepository.launchAppOnVirtualDisplay(trackingContext, app, 0))
+      assertFalse(CarLifeLauncherRepository.launchAppOnVirtualDisplay(trackingContext, app, 0))
+      assertEquals(1, startCount)
+
+      // Trailing SINGLE_CLICK detection helper window
+      assertTrue(
+        CarLifeAccessibilityService.isDuplicateTrailingTap(
+          lastTapElapsedMs = 10_000L,
+          lastTapX = 500f,
+          lastTapY = 360f,
+          candidateX = 510f,
+          candidateY = 365f,
+          nowElapsedMs = 10_080L
+        )
+      )
+      assertFalse(
+        CarLifeAccessibilityService.isDuplicateTrailingTap(
+          lastTapElapsedMs = 10_000L,
+          lastTapX = 500f,
+          lastTapY = 360f,
+          candidateX = 510f,
+          candidateY = 365f,
+          nowElapsedMs = 10_400L
+        )
+      )
+
+      // CockpitPresentation path drops redundant trailing SINGLE_CLICK after ACTION_UP
+      manager.appMode = AppMode.COCKPIT
+      manager.videoSourceMode = VideoSourceMode.VIRTUAL_DISPLAY
+      val beforeTouches = manager.stats.value.injectedTouches
+      kotlinx.coroutines.runBlocking {
+        manager.injectTouchPacket(CarLifeTouchPacket(MotionEvent.ACTION_DOWN, 640, 360, 1280, 720))
+        manager.injectTouchPacket(CarLifeTouchPacket(MotionEvent.ACTION_UP, 640, 360, 1280, 720))
+        val dupDispatched = manager.injectTouchPacket(
+          CarLifeTouchPacket(
+            androidAction = MotionEvent.ACTION_DOWN,
+            rawX = 640,
+            rawY = 360,
+            huWidth = 1280,
+            huHeight = 720,
+            synthesizeClickUp = true
+          )
+        )
+        assertFalse(dupDispatched)
+      }
+      // Only DOWN and UP incremented injectedTouches; trailing SINGLE_CLICK was suppressed
+      assertEquals(beforeTouches + 2L, manager.stats.value.injectedTouches)
+    } finally {
+      CarLifeLauncherRepository.resetLaunchDebounceForTesting()
+      CarLifeLauncherRepository.samsungSplitEnv = previousEnv
+      CarLifeLauncherRepository.setAppLaunchMode(AppLaunchMode.VIRTUAL_DISPLAY_IF_AVAILABLE)
+      manager.shutdown()
+    }
+  }
 }
+

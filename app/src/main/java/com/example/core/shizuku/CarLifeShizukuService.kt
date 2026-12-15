@@ -157,7 +157,7 @@ class CarLifeShizukuService : ICarLifeShizukuService.Stub {
     ) {
         runCatching {
             var taskId: Int? = null
-            for (attempt in 0 until 3) {
+            for (attempt in 0 until 5) {
                 for (cmd in arrayOf(
                     arrayOf("am", "stack", "list"),
                     arrayOf("cmd", "activity", "stack", "list"),
@@ -168,12 +168,22 @@ class CarLifeShizukuService : ICarLifeShizukuService.Stub {
                     if (taskId != null) break
                 }
                 if (taskId != null) break
-                if (attempt < 2) {
+                if (attempt < 4) {
                     runCatching { Thread.sleep(120L) }
                 }
             }
             val resolvedTaskId = taskId ?: return
             execShellCommandDetailed(
+                arrayOf(
+                    "cmd",
+                    "activity",
+                    "task",
+                    "set-windowing-mode",
+                    resolvedTaskId.toString(),
+                    "5"
+                )
+            )
+            val resizeRes = execShellCommandDetailed(
                 arrayOf(
                     "am",
                     "task",
@@ -185,6 +195,21 @@ class CarLifeShizukuService : ICarLifeShizukuService.Stub {
                     bottom.toString()
                 )
             )
+            if (!resizeRes.isSuccess) {
+                execShellCommandDetailed(
+                    arrayOf(
+                        "cmd",
+                        "activity",
+                        "task",
+                        "resize",
+                        resolvedTaskId.toString(),
+                        left.toString(),
+                        top.toString(),
+                        right.toString(),
+                        bottom.toString()
+                    )
+                )
+            }
         }
     }
 
