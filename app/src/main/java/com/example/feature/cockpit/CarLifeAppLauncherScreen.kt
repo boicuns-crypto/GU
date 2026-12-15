@@ -506,18 +506,24 @@ object CarLifeLauncherRepository {
         fun performToggleSplitScreen(): Boolean
         suspend fun performToggleSplitScreenAsync(
             primaryPackage: String = "",
-            primaryLabel: String = ""
+            primaryLabel: String = "",
+            primaryAliases: List<String> = emptyList()
         ): Boolean = performToggleSplitScreen()
+        suspend fun trySelectSecondAppInSplitChooser(
+            secondPackage: String,
+            secondAliases: List<String>
+        ): Boolean = false
         val primaryForegroundTimeoutMs: Long get() = 1_500L
-        val primarySettleDelayMs: Long get() = 180L
+        val primarySettleDelayMs: Long get() = 110L
         val splitEnterWaitPollCount: Int get() = 14
-        val splitEnterPollStepMs: Long get() = 60L
-        val splitSettleAfterEnterMs: Long get() = 180L
-        val alreadySplitDelayMs: Long get() = 160L
-        val singleToggleDelayMs: Long get() = 320L
-        val noA11ySecondLaunchDelayMs: Long get() = 280L
+        val splitEnterPollStepMs: Long get() = 50L
+        val splitSettleAfterEnterMs: Long get() = 130L
+        val alreadySplitDelayMs: Long get() = 120L
+        val singleToggleDelayMs: Long get() = 240L
+        val noA11ySecondLaunchDelayMs: Long get() = 240L
         val duplicateTapCooldownMs: Long get() = 0L
         val splitInFlightDebounceMs: Long get() = 2_500L
+        val splitVerifyHoldDelayMs: Long get() = if (splitSettleAfterEnterMs == 0L) 0L else 180L
     }
 
     private val defaultSamsungSplitEnvironment = object : SamsungSplitEnvironment {
@@ -538,11 +544,22 @@ object CarLifeLauncherRepository {
 
         override suspend fun performToggleSplitScreenAsync(
             primaryPackage: String,
-            primaryLabel: String
+            primaryLabel: String,
+            primaryAliases: List<String>
         ): Boolean =
             CarLifeAccessibilityService.instance?.performToggleSplitScreenSuspend(
                 targetPackage = primaryPackage,
-                targetLabel = primaryLabel
+                targetLabel = primaryLabel,
+                targetAliases = primaryAliases
+            ) == true
+
+        override suspend fun trySelectSecondAppInSplitChooser(
+            secondPackage: String,
+            secondAliases: List<String>
+        ): Boolean =
+            CarLifeAccessibilityService.instance?.trySelectSecondAppInSplitChooser(
+                targetPackage = secondPackage,
+                targetLabels = secondAliases
             ) == true
 
         override val duplicateTapCooldownMs: Long = 850L
@@ -916,11 +933,11 @@ object CarLifeLauncherRepository {
             }
         return intent?.apply {
             if (adjacent) {
-                // Omit FLAG_ACTIVITY_RESET_TASK_IF_NEEDED on adjacent split launches so One UI /
-                // Android Multi-Window keeps the existing task docked and does not promote fullscreen.
+                // Omit FLAG_ACTIVITY_RESET_TASK_IF_NEEDED and FLAG_ACTIVITY_MULTIPLE_TASK on adjacent
+                // split launches so Samsung One UI / Android Multi-Window places the task into Split Slot 2
+                // without promoting an existing singleTask root to fullscreen.
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or
-                    Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT or
-                    Intent.FLAG_ACTIVITY_MULTIPLE_TASK
+                    Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT
             } else {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
             }
@@ -987,6 +1004,43 @@ object CarLifeLauncherRepository {
             pm.getApplicationLabel(info)?.toString()?.trim()
         }.getOrNull()
         return appLabel?.takeIf { it.isNotBlank() } ?: cleanPkg
+    }
+
+    internal fun buildAppLabelAliases(
+        context: Context,
+        packageName: String,
+        preferredLabel: String = ""
+    ): List<String> {
+        val cleanPkg = packageName.trim()
+        val aliases = LinkedHashSet<String>()
+        val pmLabel = resolveAppDisplayName(context, cleanPkg, preferredLabel = "")
+        if (pmLabel.isNotBlank() && pmLabel != cleanPkg) aliases.add(pmLabel)
+        val cleanPref = preferredLabel.trim()
+        if (cleanPref.isNotBlank() && cleanPref != cleanPkg) aliases.add(cleanPref)
+        _installedApps.value.firstOrNull { it.packageName == cleanPkg }?.label?.trim()
+            ?.takeIf { it.isNotBlank() }?.let { aliases.add(it) }
+        when {
+            cleanPkg.contains("yandexnavi", ignoreCase = true) -> {
+                aliases.add("Яндекс Навигатор")
+                aliases.add("Навигатор")
+            }
+            cleanPkg.contains("yandexmaps", ignoreCase = true) -> {
+                aliases.add("Яндекс Карты")
+                aliases.add("Карты")
+            }
+            cleanPkg.contains("yandex.music", ignoreCase = true) -> {
+                aliases.add("Яндекс Музыка")
+                aliases.add("Я.Музыка")
+            }
+            cleanPkg.contains("dgis", ignoreCase = true) -> {
+                aliases.add("2ГИС")
+                aliases.add("2GIS")
+            }
+            cleanPkg.contains("youtube", ignoreCase = true) && !cleanPkg.contains("music", ignoreCase = true) -> {
+                aliases.add("YouTube")
+            }
+        }
+        return aliases.toList()
     }
 
     /**
@@ -1135,6 +1189,10 @@ object CarLifeLauncherRepository {
         alreadySplitInitially: Boolean,
         env: SamsungSplitEnvironment = samsungSplitEnv
     ): Boolean {
+        val primaryAliases = buildAppLabelAliases(context, primaryPackage, primaryLabel)
+        val secondPkg = secondIntent.component?.packageName ?: secondIntent.`package`.orEmpty()
+        val secondAliases = buildAppLabelAliases(context, secondPkg, secondLabel)
+
         val foregroundReached = if (!alreadySplitInitially && env.hasAccessibilityService()) {
             env.awaitForegroundPackage(primaryPackage, env.primaryForegroundTimeoutMs)
         } else {
@@ -1148,7 +1206,7 @@ object CarLifeLauncherRepository {
         if (!canLaunchSecond) {
             if (env.hasAccessibilityService()) {
                 val toggled = runCatching {
-                    env.performToggleSplitScreenAsync(primaryPackage, primaryLabel)
+                    env.performToggleSplitScreenAsync(primaryPackage, primaryLabel, primaryAliases)
                 }.getOrDefault(false)
                 if (toggled) {
                     var becameSplit = env.isSplitScreenActive()
@@ -1188,39 +1246,22 @@ object CarLifeLauncherRepository {
         if (!canLaunchSecond) return false
 
         return runCatching {
-            startOnDefaultDisplayWithoutOptions(
-                context = context,
-                launchIntent = secondIntent,
-                preferAccessibility = true
-            )
-            // Verify split lock holds and second window didn't hijack fullscreen focus.
-            if (!alreadySplitInitially && env.hasAccessibilityService()) {
-                delay(280L)
-                if (!env.isSplitScreenActive()) {
-                    val secondPkg = secondIntent.component?.packageName ?: secondIntent.`package`.orEmpty()
-                    if (secondPkg.isNotBlank()) {
-                        val reDocked = runCatching {
-                            env.performToggleSplitScreenAsync(secondPkg, secondLabel)
-                        }.getOrDefault(false)
-                        if (reDocked) {
-                            delay(env.splitSettleAfterEnterMs)
-                            val primaryAdjacent = buildSamsungSplitIntent(
-                                context = context,
-                                packageName = primaryPackage,
-                                adjacent = true
-                            )
-                            if (primaryAdjacent != null) {
-                                runCatching {
-                                    startOnDefaultDisplayWithoutOptions(
-                                        context = context,
-                                        launchIntent = primaryAdjacent,
-                                        preferAccessibility = true
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
+            val selectedFromChooser = if (!alreadySplitInitially && env.hasAccessibilityService() && secondAliases.isNotEmpty()) {
+                runCatching {
+                    env.trySelectSecondAppInSplitChooser(secondPkg, secondAliases)
+                }.getOrDefault(false)
+            } else {
+                false
+            }
+            if (!selectedFromChooser) {
+                startOnDefaultDisplayWithoutOptions(
+                    context = context,
+                    launchIntent = secondIntent,
+                    preferAccessibility = true
+                )
+            }
+            if (!alreadySplitInitially && env.hasAccessibilityService() && env.splitVerifyHoldDelayMs > 0L) {
+                delay(env.splitVerifyHoldDelayMs)
             }
             _lastLaunchStatus.value = "Раздельный экран: $primaryLabel + $secondLabel"
             true

@@ -734,7 +734,12 @@ class CarLifeAccessibilityService : AccessibilityService() {
                 val (pkgA, rectA) = appRects[i]
                 val (pkgB, rectB) = appRects[j]
                 if (!pkgA.equals(pkgB, ignoreCase = true) && !Rect.intersects(rectA, rectB)) {
-                    return true
+                    if (screenW <= 0 || screenH <= 0 ||
+                        (isDockedSplitWindowBounds(rectA, screenW, screenH) &&
+                            isDockedSplitWindowBounds(rectB, screenW, screenH))
+                    ) {
+                        return true
+                    }
                 }
             }
         }
@@ -804,14 +809,15 @@ class CarLifeAccessibilityService : AccessibilityService() {
      */
     suspend fun performToggleSplitScreenSuspend(
         targetPackage: String = "",
-        targetLabel: String = ""
+        targetLabel: String = "",
+        targetAliases: List<String> = emptyList()
     ): Boolean {
         if (isSplitScreenActive()) return true
 
         val directAccepted = runCatching {
             performGlobalAction(GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN)
         }.getOrDefault(false)
-        if (directAccepted && awaitSplitScreenActivated(timeoutMs = 360L)) {
+        if (directAccepted && awaitSplitScreenActivated(timeoutMs = 150L)) {
             return true
         }
 
@@ -821,13 +827,13 @@ class CarLifeAccessibilityService : AccessibilityService() {
         if (!openedRecents) return false
 
         var recentsRoots: List<AccessibilityNodeInfo> = emptyList()
-        repeat(16) {
-            delay(70L)
+        repeat(12) {
+            delay(55L)
             val roots = collectAccessibleRoots()
             val hasRecentsUi = roots.any { matchesRecentsPackage(it.packageName?.toString()) } ||
                 findVisibleSplitScreenMenuNode(roots) != null
             if (hasRecentsUi) {
-                delay(180L)
+                delay(110L)
                 recentsRoots = collectAccessibleRoots()
                 return@repeat
             }
@@ -841,22 +847,80 @@ class CarLifeAccessibilityService : AccessibilityService() {
         val (screenW, screenH) = runCatching { getPhysicalScreenSize() }.getOrDefault(1080 to 2340)
         if (splitMenuNode != null) {
             if (clickMenuItemNodeOrParent(splitMenuNode, screenH) || tapNodeBoundsFallback(splitMenuNode)) {
-                if (awaitSplitScreenActivated(timeoutMs = 1_400L)) return true
+                if (awaitSplitScreenActivated(timeoutMs = 1_200L)) return true
             }
         }
 
-        // Case B: Samsung One UI Recents — tap ONLY the small task header/app icon (never the TaskView card!)
-        val iconTrigger = findRecentsTaskMenuTrigger(
+        val resolvedAliases = buildList {
+            if (targetLabel.isNotBlank()) add(targetLabel.trim())
+            targetAliases.forEach { alias ->
+                val clean = alias.trim()
+                if (clean.isNotEmpty() && none { it.equals(clean, ignoreCase = true) }) {
+                    add(clean)
+                }
+            }
+        }
+        val targetIsSelf = targetPackage.isNotBlank() && targetPackage == packageName
+        val excludedAppLabels = if (targetIsSelf ||
+            resolvedAliases.any { it.contains("jetta", ignoreCase = true) || it.contains("carlife", ignoreCase = true) }
+        ) {
+            emptyList()
+        } else {
+            listOf("jetta connect", "carlife bridge", "jetta mirror")
+        }
+
+        // Case B: Samsung One UI Recents — tap ONLY the target app's header/app icon (never JETTA Connect!).
+        // On One UI landscape Recents, the just-opened app is often parked one card to the right of JETTA Connect;
+        // if no matching target icon is clearly visible yet, swipe Recents horizontally left to bring it to center.
+        var iconMatch = findRecentsTaskMenuTriggerWithScore(
             roots = recentsRoots,
             targetLabel = targetLabel,
+            targetAliases = resolvedAliases,
+            excludedLabels = excludedAppLabels,
             screenWidth = screenW,
             screenHeight = screenH
         )
+        val iconRect = Rect()
+        val needsScrollToRightCard = resolvedAliases.isNotEmpty() && (
+            iconMatch == null ||
+                iconMatch.score < 1000 ||
+                run {
+                    iconMatch.node.getBoundsInScreen(iconRect)
+                    iconRect.centerX() > (screenW * 0.84f).toInt()
+                }
+            )
+        if (needsScrollToRightCard) {
+            val startX = (screenW * 0.58f).coerceAtLeast(10f)
+            val endX = (screenW * 0.20f).coerceAtLeast(10f)
+            val midY = (screenH * 0.48f).coerceAtLeast(10f)
+            val swiped = injectPathGesture(
+                displayId = Display.DEFAULT_DISPLAY,
+                points = listOf(startX to midY, endX to midY),
+                durationMs = 180L
+            )
+            if (swiped) {
+                delay(180L)
+                recentsRoots = collectAccessibleRoots()
+                val afterSwipe = findRecentsTaskMenuTriggerWithScore(
+                    roots = recentsRoots,
+                    targetLabel = targetLabel,
+                    targetAliases = resolvedAliases,
+                    excludedLabels = excludedAppLabels,
+                    screenWidth = screenW,
+                    screenHeight = screenH
+                )
+                if (afterSwipe != null && (iconMatch == null || afterSwipe.score >= iconMatch.score)) {
+                    iconMatch = afterSwipe
+                }
+            }
+        }
+
+        val iconTrigger = iconMatch?.node
         if (iconTrigger != null) {
             val clickedHeader = clickSmallHeaderNodeOrParent(iconTrigger, screenW, screenH)
             if (clickedHeader) {
-                repeat(9) {
-                    delay(80L)
+                repeat(5) {
+                    delay(60L)
                     splitMenuNode = findVisibleSplitScreenMenuNode(collectAccessibleRoots())
                     if (splitMenuNode != null) return@repeat
                 }
@@ -864,8 +928,8 @@ class CarLifeAccessibilityService : AccessibilityService() {
             if (splitMenuNode == null) {
                 val tappedIcon = tapNodeBoundsFallback(iconTrigger)
                 if (tappedIcon) {
-                    repeat(10) {
-                        delay(85L)
+                    repeat(6) {
+                        delay(60L)
                         splitMenuNode = findVisibleSplitScreenMenuNode(collectAccessibleRoots())
                         if (splitMenuNode != null) return@repeat
                     }
@@ -873,12 +937,19 @@ class CarLifeAccessibilityService : AccessibilityService() {
             }
         }
 
-        // Case C: Fallback long-click on centered Recents task card
+        // Case C: Fallback long-click on target Recents task card (avoiding JETTA Connect card)
         if (splitMenuNode == null) {
-            val cardNode = findCenteredRecentsTaskCard(recentsRoots, targetLabel, screenW, screenH)
+            val cardNode = findCenteredRecentsTaskCard(
+                roots = recentsRoots,
+                targetLabel = targetLabel,
+                targetAliases = resolvedAliases,
+                excludedLabels = excludedAppLabels,
+                screenWidth = screenW,
+                screenHeight = screenH
+            )
             if (cardNode != null && runCatching { cardNode.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK) }.getOrDefault(false)) {
-                repeat(8) {
-                    delay(85L)
+                repeat(6) {
+                    delay(60L)
                     splitMenuNode = findVisibleSplitScreenMenuNode(collectAccessibleRoots())
                     if (splitMenuNode != null) return@repeat
                 }
@@ -888,7 +959,7 @@ class CarLifeAccessibilityService : AccessibilityService() {
         if (splitMenuNode != null) {
             val clickedMenu = clickMenuItemNodeOrParent(splitMenuNode!!, screenH) ||
                 tapNodeBoundsFallback(splitMenuNode!!)
-            if (clickedMenu && awaitSplitScreenActivated(timeoutMs = 1_400L)) {
+            if (clickedMenu && awaitSplitScreenActivated(timeoutMs = 1_200L)) {
                 return true
             }
         }
@@ -898,11 +969,94 @@ class CarLifeAccessibilityService : AccessibilityService() {
         return false
     }
 
+    /**
+     * When Samsung One UI displays the Split-Screen second-app picker («Выбор приложения») in Half 2,
+     * directly taps the matching [targetLabels] app tile inside it so One UI places App 2 into Split Slot 2
+     * natively without spawning duplicate tasks or collapsing to full-screen.
+     */
+    suspend fun trySelectSecondAppInSplitChooser(
+        targetPackage: String,
+        targetLabels: List<String>
+    ): Boolean {
+        val cleanLabels = targetLabels.mapNotNull { it.trim().takeIf(String::isNotEmpty) }
+        if (cleanLabels.isEmpty()) return false
+        val windowList = runCatching { windows }.getOrNull().orEmpty()
+        val (screenW, screenH) = runCatching { getPhysicalScreenSize() }.getOrDefault(1080 to 2340)
+        val chooserRoots = windowList.mapNotNull { win ->
+            if (win.type != AccessibilityWindowInfo.TYPE_APPLICATION) return@mapNotNull null
+            val root = runCatching { win.root }.getOrNull() ?: return@mapNotNull null
+            val pkg = root.packageName?.toString().orEmpty()
+            if (!matchesRecentsPackage(pkg)) return@mapNotNull null
+            val b = Rect()
+            runCatching { win.getBoundsInScreen(b) }
+            // Split chooser occupies roughly half the screen or explicitly shows «Выбор приложения»
+            val looksHalfOrSplitChooser = (screenW > 0 && isDockedSplitWindowBounds(b, screenW, screenH)) ||
+                findFirstMatchingNode(root, MAX_TRAVERSE_NODES) { node ->
+                    val t = "${node.text?.toString().orEmpty()} ${node.contentDescription?.toString().orEmpty()}".lowercase()
+                    t.contains("выбор приложения") || t.contains("select app")
+                } != null
+            if (looksHalfOrSplitChooser) root else null
+        }
+        if (chooserRoots.isEmpty()) return false
+
+        val rect = Rect()
+        var bestTile: AccessibilityNodeInfo? = null
+        var bestScore = Int.MIN_VALUE
+        for (root in chooserRoots) {
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            queue.add(root)
+            var visited = 0
+            while (queue.isNotEmpty() && visited < MAX_RECENTS_TRAVERSE_NODES) {
+                val node = queue.removeFirst()
+                visited++
+                for (i in 0 until node.childCount) {
+                    node.getChild(i)?.let { queue.add(it) }
+                }
+                if (!node.isVisibleToUser) continue
+                val t = node.text?.toString()?.trim().orEmpty()
+                val d = node.contentDescription?.toString()?.trim().orEmpty()
+                val combined = "$t $d".trim()
+                if (combined.isEmpty()) continue
+                val id = runCatching { node.viewIdResourceName }.getOrNull()
+                if (isExcludedRecentsControl(id, t, d)) continue
+                val matchedAlias = cleanLabels.firstOrNull { alias ->
+                    combined.contains(alias, ignoreCase = true)
+                } ?: continue
+                node.getBoundsInScreen(rect)
+                if (rect.width() <= 0 || rect.height() <= 0) continue
+                val exact = t.equals(matchedAlias, ignoreCase = true) || d.equals(matchedAlias, ignoreCase = true)
+                val clickableTarget = findClickableAncestor(node, maxDepth = 3)
+                val score = (if (exact) 1200 else 800) + (if (clickableTarget != null) 300 else 0)
+                if (score > bestScore) {
+                    bestScore = score
+                    bestTile = clickableTarget ?: node
+                }
+            }
+        }
+        val tile = bestTile ?: return false
+        val tapped = (tile.isClickable && runCatching { tile.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)) ||
+            tapNodeBoundsFallback(tile)
+        if (!tapped) return false
+        delay(220L)
+        return true
+    }
+
+    private fun findClickableAncestor(node: AccessibilityNodeInfo, maxDepth: Int): AccessibilityNodeInfo? {
+        var curr: AccessibilityNodeInfo? = node
+        var depth = 0
+        while (curr != null && depth <= maxDepth) {
+            if (curr.isClickable) return curr
+            curr = curr.parent
+            depth++
+        }
+        return null
+    }
+
     private suspend fun awaitSplitScreenActivated(timeoutMs: Long): Boolean {
         val deadline = SystemClock.elapsedRealtime() + timeoutMs.coerceAtLeast(100L)
         while (SystemClock.elapsedRealtime() < deadline) {
             if (isSplitScreenActive()) return true
-            delay(80L)
+            delay(65L)
         }
         return isSplitScreenActive()
     }
@@ -962,12 +1116,65 @@ class CarLifeAccessibilityService : AccessibilityService() {
         return false
     }
 
-    private fun findRecentsTaskMenuTrigger(
-        roots: List<AccessibilityNodeInfo>,
-        targetLabel: String,
+    private fun collectRecentsCardContextLabel(
+        node: AccessibilityNodeInfo,
         screenWidth: Int,
         screenHeight: Int
-    ): AccessibilityNodeInfo? {
+    ): String {
+        val parts = LinkedHashSet<String>(6)
+        val b = Rect()
+        var current: AccessibilityNodeInfo? = node
+        var depth = 0
+        val maxCardW = (screenWidth.coerceAtLeast(1) * 0.78f).toInt()
+        val maxCardH = (screenHeight.coerceAtLeast(1) * 0.88f).toInt()
+        var cardContainer: AccessibilityNodeInfo? = null
+
+        while (current != null && depth < 4) {
+            current.getBoundsInScreen(b)
+            if (depth > 0 && b.width() > maxCardW && b.height() > maxCardH) {
+                break
+            }
+            current.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { parts.add(it) }
+            current.contentDescription?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { parts.add(it) }
+            val id = runCatching { current.viewIdResourceName }.getOrNull().orEmpty().lowercase()
+            cardContainer = current
+            if (id.contains("task_view") || id.contains("task_card") || id.contains("task_header")) {
+                break
+            }
+            current = current.parent
+            depth++
+        }
+
+        if (cardContainer != null) {
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            queue.add(cardContainer)
+            var visited = 0
+            while (queue.isNotEmpty() && visited < 24) {
+                val child = queue.removeFirst()
+                visited++
+                child.text?.toString()?.trim()?.takeIf { it.isNotEmpty() && it.length <= 64 }?.let { parts.add(it) }
+                child.contentDescription?.toString()?.trim()?.takeIf { it.isNotEmpty() && it.length <= 64 }?.let { parts.add(it) }
+                for (i in 0 until child.childCount) {
+                    child.getChild(i)?.let { queue.add(it) }
+                }
+            }
+        }
+        return parts.joinToString(" | ")
+    }
+
+    private data class ScoredRecentsNode(
+        val node: AccessibilityNodeInfo,
+        val score: Int
+    )
+
+    private fun findRecentsTaskMenuTriggerWithScore(
+        roots: List<AccessibilityNodeInfo>,
+        targetLabel: String,
+        targetAliases: List<String>,
+        excludedLabels: List<String>,
+        screenWidth: Int,
+        screenHeight: Int
+    ): ScoredRecentsNode? {
         val recentsRoots = roots.filter { matchesRecentsPackage(it.packageName?.toString()) }
             .ifEmpty { roots }
         var bestNode: AccessibilityNodeInfo? = null
@@ -995,18 +1202,23 @@ class CarLifeAccessibilityService : AccessibilityService() {
                 val desc = node.contentDescription?.toString()
                 val clickableHeader = hasSmallClickableHeader(node, screenWidth, screenHeight) ||
                     matchesTaskIconViewId(viewId)
+                if (!clickableHeader) continue
+                val cardContextLabel = collectRecentsCardContextLabel(node, screenWidth, screenHeight)
                 val score = scoreRecentsTaskIconNode(
                     viewId = viewId,
                     text = text,
                     desc = desc,
-                    isClickable = clickableHeader,
+                    isClickable = true,
                     centerX = rect.centerX(),
                     centerY = rect.centerY(),
                     screenWidth = screenWidth,
                     screenHeight = screenHeight,
                     targetLabel = cleanTargetLabel,
                     boundsWidth = rect.width(),
-                    boundsHeight = rect.height()
+                    boundsHeight = rect.height(),
+                    cardContextLabel = cardContextLabel,
+                    targetAliases = targetAliases,
+                    excludedLabels = excludedLabels
                 )
                 if (score > bestScore) {
                     bestScore = score
@@ -1014,12 +1226,14 @@ class CarLifeAccessibilityService : AccessibilityService() {
                 }
             }
         }
-        return if (bestScore > 0) bestNode else null
+        return if (bestNode != null && bestScore > 0) ScoredRecentsNode(bestNode, bestScore) else null
     }
 
     private fun findCenteredRecentsTaskCard(
         roots: List<AccessibilityNodeInfo>,
         targetLabel: String,
+        targetAliases: List<String>,
+        excludedLabels: List<String>,
         screenWidth: Int,
         screenHeight: Int
     ): AccessibilityNodeInfo? {
@@ -1030,6 +1244,9 @@ class CarLifeAccessibilityService : AccessibilityService() {
         val rect = Rect()
         val minW = (screenWidth * 0.25f).toInt()
         val minH = (screenHeight * 0.25f).toInt()
+        val aliases = (listOf(targetLabel) + targetAliases)
+            .mapNotNull { it.trim().takeIf(String::isNotEmpty) }
+            .distinctBy { it.lowercase() }
         for (root in recentsRoots) {
             val queue = ArrayDeque<AccessibilityNodeInfo>()
             queue.add(root)
@@ -1048,11 +1265,14 @@ class CarLifeAccessibilityService : AccessibilityService() {
                 node.getBoundsInScreen(rect)
                 if (rect.width() < minW || rect.height() < minH) continue
                 if (!node.isLongClickable && !viewId.contains("task") && !viewId.contains("snapshot")) continue
+                val contextLabel = collectRecentsCardContextLabel(node, screenWidth, screenHeight)
+                val combined = "${text.orEmpty()} ${desc.orEmpty()} $contextLabel".lowercase()
+                val matchesTarget = aliases.any { combined.contains(it.lowercase()) }
+                if (!matchesTarget && excludedLabels.any { combined.contains(it.lowercase()) }) {
+                    continue
+                }
                 val centerBias = 200 - ((kotlin.math.abs(rect.centerX() - screenWidth / 2f) / screenWidth.coerceAtLeast(1)) * 200f).toInt()
-                val labelBonus = if (targetLabel.isNotBlank() &&
-                    (text?.contains(targetLabel, ignoreCase = true) == true ||
-                        desc?.contains(targetLabel, ignoreCase = true) == true)
-                ) 500 else 0
+                val labelBonus = if (matchesTarget) 1000 else 0
                 val score = labelBonus + centerBias + (if (node.isLongClickable) 150 else 0)
                 if (score > bestScore) {
                     bestScore = score
@@ -1304,7 +1524,10 @@ class CarLifeAccessibilityService : AccessibilityService() {
             screenHeight: Int,
             targetLabel: String,
             boundsWidth: Int = 0,
-            boundsHeight: Int = 0
+            boundsHeight: Int = 0,
+            cardContextLabel: String = "",
+            targetAliases: List<String> = emptyList(),
+            excludedLabels: List<String> = emptyList()
         ): Int {
             if (!isClickable) return Int.MIN_VALUE
             if (isExcludedRecentsControl(viewId, text, desc)) return Int.MIN_VALUE
@@ -1331,16 +1554,33 @@ class CarLifeAccessibilityService : AccessibilityService() {
             if (centerY < (safeH * 0.06f) || centerY > (safeH * 0.72f)) {
                 return Int.MIN_VALUE
             }
-            val cleanTarget = targetLabel.trim()
             val t = text?.trim().orEmpty()
             val d = desc?.trim().orEmpty()
-            val labelMatch = cleanTarget.isNotEmpty() &&
-                (t.contains(cleanTarget, ignoreCase = true) || d.contains(cleanTarget, ignoreCase = true))
+            val ctxLabel = cardContextLabel.trim()
+            val combinedText = "$t $d $ctxLabel".trim()
+            val aliases = (listOf(targetLabel) + targetAliases)
+                .mapNotNull { it.trim().takeIf(String::isNotEmpty) }
+                .distinctBy { it.lowercase() }
+            val labelMatch = aliases.isNotEmpty() &&
+                aliases.any { alias -> combinedText.contains(alias, ignoreCase = true) }
+
+            // Reject excluded apps (e.g. JETTA Connect itself) so Recents never splits JETTA Connect
+            // instead of the just-opened primary app when One UI centers the previous task card.
+            if (!labelMatch && excludedLabels.any { ex ->
+                    val cleanEx = ex.trim()
+                    cleanEx.isNotEmpty() && combinedText.contains(cleanEx, ignoreCase = true)
+                }
+            ) {
+                return Int.MIN_VALUE
+            }
             if (!iconIdMatch && !labelMatch) return Int.MIN_VALUE
 
             var score = 0
             if (labelMatch) score += 1000
             if (iconIdMatch) score += 500
+            if (!labelMatch && ctxLabel.isNotEmpty() && aliases.isNotEmpty()) {
+                score -= 300
+            }
             val distNorm = kotlin.math.abs(centerX - safeW / 2f) / safeW.toFloat()
             score += (200f * (1f - distNorm.coerceIn(0f, 1f))).toInt()
             return score
@@ -1433,6 +1673,11 @@ class CarLifeAccessibilityService : AccessibilityService() {
                 pkg == "com.google.android.permissioncontroller" ||
                 pkg == "com.android.packageinstaller" ||
                 pkg == "com.samsung.android.app.cocktailbarservice" ||
+                pkg == "com.samsung.android.app.appsedge" ||
+                pkg == "com.samsung.android.app.taskbar" ||
+                pkg == "com.samsung.android.app.smartcapture" ||
+                pkg.contains("cocktailbarservice") ||
+                pkg.contains("appsedge") ||
                 pkg.contains("inputmethod") ||
                 pkg.contains("honeyboard") ||
                 pkg.contains("gboard") ||

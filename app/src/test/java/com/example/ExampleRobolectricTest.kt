@@ -4284,6 +4284,154 @@ class ExampleRobolectricTest {
     assertEquals(Int.MIN_VALUE, taskViewCardScore)
     assertEquals(Int.MIN_VALUE, unlabeledLargeSnapshotScore)
     assertTrue(smallHeaderIconScore >= 500)
+
+    // When One UI centers JETTA Connect and places the just-opened Navigator card on the right,
+    // cardContextLabel + excludedLabels must reject JETTA Connect and pick Navigator.
+    val centeredSelfCardScore = CarLifeAccessibilityService.scoreRecentsTaskIconNode(
+      viewId = "com.sec.android.app.launcher:id/icon",
+      text = null,
+      desc = null,
+      isClickable = true,
+      centerX = 640,
+      centerY = 180,
+      screenWidth = 1280,
+      screenHeight = 720,
+      targetLabel = "Навигатор",
+      boundsWidth = 72,
+      boundsHeight = 72,
+      cardContextLabel = "JETTA Connect",
+      targetAliases = listOf("Навигатор", "Яндекс Навигатор"),
+      excludedLabels = listOf("jetta connect", "carlife bridge")
+    )
+    val rightNavigatorCardScore = CarLifeAccessibilityService.scoreRecentsTaskIconNode(
+      viewId = "com.sec.android.app.launcher:id/icon",
+      text = null,
+      desc = null,
+      isClickable = true,
+      centerX = 1040,
+      centerY = 180,
+      screenWidth = 1280,
+      screenHeight = 720,
+      targetLabel = "Навигатор",
+      boundsWidth = 72,
+      boundsHeight = 72,
+      cardContextLabel = "Яндекс Навигатор",
+      targetAliases = listOf("Навигатор", "Яндекс Навигатор"),
+      excludedLabels = listOf("jetta connect", "carlife bridge")
+    )
+    assertEquals(Int.MIN_VALUE, centeredSelfCardScore)
+    assertTrue(rightNavigatorCardScore >= 1500)
+  }
+
+  @Test
+  fun `samsung dual-app split selects App 2 natively from Split Chooser without bouncing back to Recents`() = kotlinx.coroutines.runBlocking {
+    val baseContext = ApplicationProvider.getApplicationContext<Context>()
+    val shadowPm = Shadows.shadowOf(baseContext.packageManager)
+    val pkg1 = "ru.yandex.yandexnavi"
+    val pkg2 = "ru.yandex.music"
+    shadowPm.addResolveInfoForIntent(
+      Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(pkg1),
+      android.content.pm.ResolveInfo().apply {
+        activityInfo = ActivityInfo().apply {
+          packageName = pkg1
+          name = "$pkg1.MainActivity"
+          exported = true
+        }
+      }
+    )
+    shadowPm.addResolveInfoForIntent(
+      Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(pkg2),
+      android.content.pm.ResolveInfo().apply {
+        activityInfo = ActivityInfo().apply {
+          packageName = pkg2
+          name = "$pkg2.MainActivity"
+          exported = true
+        }
+      }
+    )
+
+    val events = mutableListOf<String>()
+    var splitActive = false
+    val chooserEnv = object : CarLifeLauncherRepository.SamsungSplitEnvironment {
+      override fun isActivityInMultiWindow(context: Context): Boolean = false
+      override fun hasAccessibilityService(): Boolean = true
+      override fun isSplitScreenActive(): Boolean = splitActive
+      override suspend fun awaitForegroundPackage(packageName: String, timeoutMs: Long): Boolean {
+        events.add("await:$packageName")
+        return true
+      }
+      override fun performToggleSplitScreen(): Boolean = true
+      override suspend fun performToggleSplitScreenAsync(
+        primaryPackage: String,
+        primaryLabel: String,
+        primaryAliases: List<String>
+      ): Boolean {
+        events.add("toggle:$primaryPackage")
+        splitActive = true
+        return true
+      }
+      override suspend fun trySelectSecondAppInSplitChooser(
+        secondPackage: String,
+        secondAliases: List<String>
+      ): Boolean {
+        events.add("chooser:$secondPackage:${secondAliases.joinToString(",")}")
+        return true
+      }
+      override val primarySettleDelayMs: Long = 0L
+      override val splitEnterWaitPollCount: Int = 2
+      override val splitEnterPollStepMs: Long = 0L
+      override val splitSettleAfterEnterMs: Long = 0L
+      override val alreadySplitDelayMs: Long = 0L
+      override val singleToggleDelayMs: Long = 0L
+      override val noA11ySecondLaunchDelayMs: Long = 0L
+    }
+
+    val trackingContext = object : ContextWrapper(baseContext) {
+      override fun getApplicationContext(): Context = this
+      override fun startActivity(intent: Intent?) {
+        val pkg = intent?.component?.packageName ?: intent?.`package`.orEmpty()
+        events.add("start:$pkg")
+      }
+      override fun startActivity(intent: Intent?, options: Bundle?) {
+        startActivity(intent)
+      }
+    }
+
+    val previousEnv = CarLifeLauncherRepository.samsungSplitEnv
+    CarLifeLauncherRepository.resetLaunchDebounceForTesting()
+    try {
+      CarLifeLauncherRepository.samsungSplitEnv = chooserEnv
+      val primaryApp = InstalledAppInfo(
+        label = "Навигатор",
+        packageName = pkg1,
+        activityName = "$pkg1.MainActivity",
+        iconBitmap = null
+      )
+      val started = CarLifeLauncherRepository.launchInSamsungSplitScreen(
+        context = trackingContext,
+        primaryApp = primaryApp,
+        secondPackage = pkg2,
+        secondLabel = "Я.Музыка"
+      )
+      assertTrue(started)
+
+      repeat(10) {
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        kotlinx.coroutines.delay(15L)
+      }
+      Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+      assertEquals(4, events.size)
+      assertEquals("start:$pkg1", events[0])
+      assertEquals("await:$pkg1", events[1])
+      assertEquals("toggle:$pkg1", events[2])
+      assertTrue("Expected Split Chooser selection event, got: ${events[3]}", events[3].startsWith("chooser:$pkg2:"))
+      assertTrue(events[3].contains("Я.Музыка"))
+      assertTrue(events[3].contains("Яндекс Музыка"))
+    } finally {
+      CarLifeLauncherRepository.resetLaunchDebounceForTesting()
+      CarLifeLauncherRepository.samsungSplitEnv = previousEnv
+    }
   }
 
   @Test

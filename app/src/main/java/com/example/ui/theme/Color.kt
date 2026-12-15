@@ -79,7 +79,7 @@ val VwDarkCockpitPrimaryContainer = Color(0xFF1C2C42)
 val VwDarkCockpitOnPrimaryContainer = Color(0xFFE2ECF7)
 val VwDarkCockpitOnBg = Color(0xFFEDF2F8)
 val VwDarkCockpitMuted = Color(0xFF94A3B8)
-val VwDarkCockpitZeroMuted = Color(0xFF5A687D)
+val VwDarkCockpitZeroMuted = Color(0xFF8495AC)
 val VwDarkCockpitTopBar = Color(0xFF11161E)
 
 // =========================================================================
@@ -95,7 +95,7 @@ val VwRLinePrimaryContainer = Color(0xFF162847)
 val VwRLineOnPrimaryContainer = Color(0xFFD6E6FF)
 val VwRLineOnBg = Color(0xFFF1F5F9)
 val VwRLineMuted = Color(0xFF8D9AB0)
-val VwRLineZeroMuted = Color(0xFF526075)
+val VwRLineZeroMuted = Color(0xFF7D8DA6)
 val VwRLineTopBar = Color(0xFF0F131A)
 
 // =========================================================================
@@ -111,7 +111,7 @@ val VwDaylightPrimaryContainer = Color(0xFFD2E1F4)
 val VwDaylightOnPrimaryContainer = Color(0xFF102A4C)
 val VwDaylightOnBg = Color(0xFF141E2B)
 val VwDaylightMuted = Color(0xFF57677B)
-val VwDaylightZeroMuted = Color(0xFF94A3B8)
+val VwDaylightZeroMuted = Color(0xFF78879C)
 val VwDaylightTopBar = Color(0xFFEEF2F6)
 
 // =========================================================================
@@ -128,6 +128,6 @@ val VwClassicMfaOnPrimaryContainer = Color(0xFFF1F6FB)
 val VwClassicMfaAccentWarm = Color(0xFFD99B38)
 val VwClassicMfaOnBg = Color(0xFFF3F6FA)
 val VwClassicMfaMuted = Color(0xFF97A6BA)
-val VwClassicMfaZeroMuted = Color(0xFF526277)
+val VwClassicMfaZeroMuted = Color(0xFF7E90A6)
 val VwClassicMfaTopBar = Color(0xFF0D1117)
 
