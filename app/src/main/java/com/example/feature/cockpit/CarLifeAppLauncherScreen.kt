@@ -58,6 +58,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -108,7 +109,16 @@ import com.example.core.projection.LayoutRectPx
 import com.example.core.projection.SplitScreenPair
 import com.example.core.projection.SplitScreenPairPreferences
 import com.example.core.shizuku.CarLifeShizukuManager
+import com.example.core.usb.BridgeRuntimeState
+import com.example.core.usb.BridgeTelemetryBus
+import com.example.core.usb.UsbTransportState
 import com.example.ui.theme.CockpitIcons
+import com.example.ui.theme.CockpitTheme
+import com.example.ui.theme.ThemeMode
+import com.example.ui.theme.ThemePreferences
+import com.example.ui.theme.formatDimensionsWithThousands
+import com.example.ui.theme.formatNumberWithMutedZeros
+import com.example.ui.theme.formatThousands
 import com.example.ui.theme.tabular
 import com.example.ui.theme.vwColors
 import java.text.SimpleDateFormat
@@ -447,6 +457,7 @@ object CarLifeLauncherRepository {
     )
 
     private val priorityPackages = listOf(
+        "ru.dublgis.dgismobile",
         "ru.yandex.yandexmaps",
         "ru.yandex.yandexnavi",
         "com.google.android.apps.maps",
@@ -497,14 +508,14 @@ object CarLifeLauncherRepository {
             primaryPackage: String = "",
             primaryLabel: String = ""
         ): Boolean = performToggleSplitScreen()
-        val primaryForegroundTimeoutMs: Long get() = 2_800L
-        val primarySettleDelayMs: Long get() = 500L
-        val splitEnterWaitPollCount: Int get() = 15
-        val splitEnterPollStepMs: Long get() = 80L
-        val splitSettleAfterEnterMs: Long get() = 260L
-        val alreadySplitDelayMs: Long get() = 300L
-        val singleToggleDelayMs: Long get() = 480L
-        val noA11ySecondLaunchDelayMs: Long get() = 360L
+        val primaryForegroundTimeoutMs: Long get() = 1_500L
+        val primarySettleDelayMs: Long get() = 180L
+        val splitEnterWaitPollCount: Int get() = 14
+        val splitEnterPollStepMs: Long get() = 60L
+        val splitSettleAfterEnterMs: Long get() = 180L
+        val alreadySplitDelayMs: Long get() = 160L
+        val singleToggleDelayMs: Long get() = 320L
+        val noA11ySecondLaunchDelayMs: Long get() = 280L
         val duplicateTapCooldownMs: Long get() = 0L
         val splitInFlightDebounceMs: Long get() = 2_500L
     }
@@ -904,9 +915,14 @@ object CarLifeLauncherRepository {
                 null
             }
         return intent?.apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
             if (adjacent) {
-                addFlags(Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT)
+                // Omit FLAG_ACTIVITY_RESET_TASK_IF_NEEDED on adjacent split launches so One UI /
+                // Android Multi-Window keeps the existing task docked and does not promote fullscreen.
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT or
+                    Intent.FLAG_ACTIVITY_MULTIPLE_TASK
+            } else {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
             }
         }
     }
@@ -997,6 +1013,39 @@ object CarLifeLauncherRepository {
 
         val resolvedFirstName = resolveAppDisplayName(context, firstPkg, firstLabel)
         val resolvedSecondName = resolveAppDisplayName(context, secondPkg, secondLabel)
+
+        // Virtual Cockpit media slot pair (e.g. «2ГИС + Медиа»): open inside 1280×720 Cockpit split
+        // pane and, when Shizuku VirtualDisplay is active, also launch the app slot into its rect.
+        if (firstPkg == SplitScreenPairPreferences.SLOT_APP_MEDIA ||
+            secondPkg == SplitScreenPairPreferences.SLOT_APP_MEDIA
+        ) {
+            val activePair = SplitScreenPairPreferences.pairs.value.firstOrNull {
+                it.primaryPackage == firstPkg && it.secondaryPackage == secondPkg
+            } ?: SplitScreenPair(
+                id = "virtual_media_split_${System.currentTimeMillis()}",
+                name = "${resolvedFirstName.ifBlank { "Кокпит" }} + ${resolvedSecondName.ifBlank { "Медиа" }}",
+                primaryPackage = firstPkg,
+                primaryLabel = resolvedFirstName.ifBlank { "Медиа" },
+                secondaryPackage = secondPkg,
+                secondaryLabel = resolvedSecondName.ifBlank { "Медиа" },
+                primaryFraction = 0.55f,
+                isPreset = false
+            )
+            CockpitUiStateController.openSplitScreen(activePair, context)
+            if (_appLaunchMode.value == AppLaunchMode.SHIZUKU_VIRTUAL_DISPLAY &&
+                targetDisplayId != Display.DEFAULT_DISPLAY
+            ) {
+                launchSplitScreenPairOnShizuku(context, activePair, targetDisplayId)
+            } else {
+                val appPkg = if (firstPkg == SplitScreenPairPreferences.SLOT_APP_MEDIA) secondPkg else firstPkg
+                val appLabel = if (firstPkg == SplitScreenPairPreferences.SLOT_APP_MEDIA) resolvedSecondName else resolvedFirstName
+                if (appPkg.isNotBlank()) {
+                    SplitScreenPairPreferences.recordRecentApp(appPkg, appLabel)
+                }
+            }
+            _lastLaunchStatus.value = "Раздельный экран: ${activePair.name}"
+            return true
+        }
 
         if (_appLaunchMode.value == AppLaunchMode.SHIZUKU_VIRTUAL_DISPLAY &&
             targetDisplayId != Display.DEFAULT_DISPLAY
@@ -1144,7 +1193,36 @@ object CarLifeLauncherRepository {
                 launchIntent = secondIntent,
                 preferAccessibility = true
             )
-            _lastLaunchStatus.value = "Samsung Split-Screen: $primaryLabel + $secondLabel"
+            // Verify split lock holds and second window didn't hijack fullscreen focus.
+            if (!alreadySplitInitially && env.hasAccessibilityService()) {
+                delay(280L)
+                if (!env.isSplitScreenActive()) {
+                    val secondPkg = secondIntent.component?.packageName ?: secondIntent.`package`.orEmpty()
+                    if (secondPkg.isNotBlank()) {
+                        val reDocked = runCatching {
+                            env.performToggleSplitScreenAsync(secondPkg, secondLabel)
+                        }.getOrDefault(false)
+                        if (reDocked) {
+                            delay(env.splitSettleAfterEnterMs)
+                            val primaryAdjacent = buildSamsungSplitIntent(
+                                context = context,
+                                packageName = primaryPackage,
+                                adjacent = true
+                            )
+                            if (primaryAdjacent != null) {
+                                runCatching {
+                                    startOnDefaultDisplayWithoutOptions(
+                                        context = context,
+                                        launchIntent = primaryAdjacent,
+                                        preferAccessibility = true
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            _lastLaunchStatus.value = "Раздельный экран: $primaryLabel + $secondLabel"
             true
         }.onFailure { err ->
             val msg = "Ошибка открытия 2-го окна ($secondLabel): ${err.message ?: err.javaClass.simpleName}"
@@ -1657,6 +1735,8 @@ fun CarLifeAppLauncherScreen(
     val activeRightPane by CockpitUiStateController.activeRightPane.collectAsState()
     val activeSplitPair by CockpitUiStateController.activeSplitPair.collectAsState()
     val splitScenarios by SplitScreenPairPreferences.pairs.collectAsState()
+    val activeScenarioId by SplitScreenPairPreferences.activePairId.collectAsState()
+    val runtimeState by BridgeTelemetryBus.runtimeState.collectAsState()
     val autoCustomization by LauncherFilterPreferences.autoAppsCustomization.collectAsState()
     val mapController = remember { EmbeddedCockpitMapController() }
 
@@ -1873,6 +1953,9 @@ fun CarLifeAppLauncherScreen(
                                     selectedFilter = selectedFilter,
                                     autoCustomization = autoCustomization,
                                     splitScenarios = splitScenarios,
+                                    activeScenarioId = activeScenarioId,
+                                    mediaState = mediaState,
+                                    runtimeState = runtimeState,
                                     isWideScreen = true,
                                     onSelectFilter = updateSelectedFilter,
                                     onRefreshApps = {
@@ -1887,6 +1970,18 @@ fun CarLifeAppLauncherScreen(
                                             targetDisplayId = virtualDisplayId
                                         )
                                     },
+                                    onQuickLaunchNavigator = {
+                                        val launchedNative = CarLifeLauncherRepository.launchPreferredNavigatorOnShizuku(
+                                            context = context,
+                                            targetDisplayId = virtualDisplayId
+                                        )
+                                        if (!launchedNative) {
+                                            hasEverOpenedEmbeddedMap = true
+                                            CockpitUiStateController.showMap()
+                                        }
+                                    },
+                                    onPlayPause = onPlayPause,
+                                    onNextTrack = onNextTrack,
                                     onToggleAutoApp = { app ->
                                         LauncherFilterPreferences.toggleAutoPackage(context, app)
                                     },
@@ -1914,8 +2009,19 @@ fun CarLifeAppLauncherScreen(
                                             secondaryLabel = sLabel
                                         )
                                     },
+                                    onRenameScenario = { pairId, newName ->
+                                        SplitScreenPairPreferences.renamePair(context, pairId, newName)
+                                        if (CockpitUiStateController.activeSplitPair.value?.id == pairId) {
+                                            CockpitUiStateController.activeSplitPair.value?.let {
+                                                CockpitUiStateController.updateActiveSplitPair(it.copy(name = newName))
+                                            }
+                                        }
+                                    },
                                     onDeleteScenario = { pairId ->
                                         SplitScreenPairPreferences.deletePair(context, pairId)
+                                    },
+                                    onRestoreDefaultScenarios = {
+                                        SplitScreenPairPreferences.restoreDefaultPairs(context)
                                     },
                                     modifier = Modifier
                                         .fillMaxSize()
@@ -2030,6 +2136,9 @@ fun CarLifeAppLauncherScreen(
                                     selectedFilter = selectedFilter,
                                     autoCustomization = autoCustomization,
                                     splitScenarios = splitScenarios,
+                                    activeScenarioId = activeScenarioId,
+                                    mediaState = mediaState,
+                                    runtimeState = runtimeState,
                                     isWideScreen = false,
                                     onSelectFilter = updateSelectedFilter,
                                     onRefreshApps = {
@@ -2044,6 +2153,18 @@ fun CarLifeAppLauncherScreen(
                                             targetDisplayId = virtualDisplayId
                                         )
                                     },
+                                    onQuickLaunchNavigator = {
+                                        val launchedNative = CarLifeLauncherRepository.launchPreferredNavigatorOnShizuku(
+                                            context = context,
+                                            targetDisplayId = virtualDisplayId
+                                        )
+                                        if (!launchedNative) {
+                                            hasEverOpenedEmbeddedMap = true
+                                            CockpitUiStateController.showMap()
+                                        }
+                                    },
+                                    onPlayPause = onPlayPause,
+                                    onNextTrack = onNextTrack,
                                     onToggleAutoApp = { app ->
                                         LauncherFilterPreferences.toggleAutoPackage(context, app)
                                     },
@@ -2071,8 +2192,19 @@ fun CarLifeAppLauncherScreen(
                                             secondaryLabel = sLabel
                                         )
                                     },
+                                    onRenameScenario = { pairId, newName ->
+                                        SplitScreenPairPreferences.renamePair(context, pairId, newName)
+                                        if (CockpitUiStateController.activeSplitPair.value?.id == pairId) {
+                                            CockpitUiStateController.activeSplitPair.value?.let {
+                                                CockpitUiStateController.updateActiveSplitPair(it.copy(name = newName))
+                                            }
+                                        }
+                                    },
                                     onDeleteScenario = { pairId ->
                                         SplitScreenPairPreferences.deletePair(context, pairId)
+                                    },
+                                    onRestoreDefaultScenarios = {
+                                        SplitScreenPairPreferences.restoreDefaultPairs(context)
                                     },
                                     modifier = Modifier
                                         .fillMaxSize()
@@ -2167,8 +2299,13 @@ private fun CompactTopDockBar(
 
                 IconButton(
                     onClick = {
-                        val nextMode = if (vw.isDark) com.example.ui.theme.ThemeMode.LIGHT else com.example.ui.theme.ThemeMode.DARK
-                        com.example.ui.theme.ThemePreferences.setThemeMode(nextMode, context)
+                        if (vw.isDark) {
+                            ThemePreferences.setCockpitTheme(CockpitTheme.VW_DAYLIGHT, context)
+                            ThemePreferences.setThemeMode(ThemeMode.LIGHT, context)
+                        } else {
+                            ThemePreferences.setCockpitTheme(CockpitTheme.VW_DARK_COCKPIT, context)
+                            ThemePreferences.setThemeMode(ThemeMode.DARK, context)
+                        }
                     },
                     modifier = Modifier
                         .size(48.dp)
@@ -2225,42 +2362,57 @@ private fun CompactTopDockBar(
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("compact_dock_section_tabs"),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    listOf(
-                        0 to "Лаунчер",
-                        1 to "Подключение",
-                        2 to "Настройки"
-                    ).forEach { (idx, title) ->
-                        val active = selectedTab == idx
-                        val tag = when (idx) {
-                            0 -> "nav_app_launcher"
-                            1 -> "nav_setup_checklist"
-                            else -> "nav_settings"
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 42.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .clickable { onSelectTab(0) }
+                            .testTag("nav_app_launcher"),
+                        color = if (selectedTab == 0) colorScheme.primaryContainer else colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(9.dp),
+                        border = BorderStroke(
+                            1.dp,
+                            if (selectedTab == 0) colorScheme.primary else colorScheme.outline
+                        )
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = "Лаунчер",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = FontFamily.SansSerif,
+                                    fontWeight = if (selectedTab == 0) FontWeight.SemiBold else FontWeight.Medium
+                                ),
+                                color = if (selectedTab == 0) colorScheme.onPrimaryContainer else colorScheme.onSurface,
+                                maxLines = 1,
+                                softWrap = false
+                            )
                         }
-                        Surface(
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 38.dp)
-                                .clip(RoundedCornerShape(9.dp))
-                                .clickable { onSelectTab(idx) }
-                                .testTag(tag),
-                            color = if (active) colorScheme.primaryContainer else colorScheme.surfaceVariant,
-                            shape = RoundedCornerShape(9.dp),
-                            border = BorderStroke(1.dp, if (active) colorScheme.primary else colorScheme.outline)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text(
-                                    text = title,
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontFamily = FontFamily.SansSerif,
-                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
-                                    ),
-                                    color = if (active) colorScheme.onPrimaryContainer else colorScheme.onSurface,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
+                    }
+
+                    Surface(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .clickable { onSelectTab(2) }
+                            .testTag("nav_settings"),
+                        color = if (selectedTab == 2) colorScheme.primaryContainer else colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(9.dp),
+                        border = BorderStroke(
+                            1.dp,
+                            if (selectedTab == 2) colorScheme.primary else colorScheme.outline
+                        )
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Settings,
+                                contentDescription = "Настройки",
+                                tint = if (selectedTab == 2) colorScheme.primary else colorScheme.onSurface,
+                                modifier = Modifier.size(19.dp)
+                            )
                         }
                     }
                 }
@@ -2286,20 +2438,29 @@ private fun InstalledAppsGridPanel(
     selectedFilter: Int,
     autoCustomization: AutoTabCustomization,
     splitScenarios: List<SplitScreenPair>,
+    activeScenarioId: String?,
+    mediaState: MediaState,
+    runtimeState: BridgeRuntimeState,
     isWideScreen: Boolean,
     onSelectFilter: (Int) -> Unit,
     onRefreshApps: () -> Unit,
     onLaunchApp: (InstalledAppInfo) -> Unit,
+    onQuickLaunchNavigator: () -> Unit,
+    onPlayPause: () -> Unit,
+    onNextTrack: () -> Unit,
     onToggleAutoApp: (InstalledAppInfo) -> Unit,
     onResetAutoApps: () -> Unit,
     onLaunchScenario: (SplitScreenPair) -> Unit,
     onAddScenario: (String, String, String, String, String) -> Unit,
+    onRenameScenario: (String, String) -> Unit,
     onDeleteScenario: (String) -> Unit,
+    onRestoreDefaultScenarios: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val vw = MaterialTheme.vwColors
     var showAddScenarioDialog by remember { mutableStateOf(false) }
+    var renameTargetScenario by remember { mutableStateOf<SplitScreenPair?>(null) }
     var showManageAutoAppsDialog by remember { mutableStateOf(false) }
     val isAutoTabSelected = selectedFilter == LauncherFilterPreferences.FILTER_AUTO
 
@@ -2430,7 +2591,7 @@ private fun InstalledAppsGridPanel(
                         }
                     }
 
-                    // Split-screen scenarios menu with pinned '+' button opening scenario creation dialog
+                    // Split-screen scenarios menu with pinned '+' button (reliably opens picker & refreshes if needed)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -2443,7 +2604,12 @@ private fun InstalledAppsGridPanel(
                                 .widthIn(min = 48.dp)
                                 .heightIn(min = scenarioChipMinHeight)
                                 .clip(RoundedCornerShape(10.dp))
-                                .clickable { showAddScenarioDialog = true }
+                                .clickable {
+                                    if (allApps.isEmpty()) {
+                                        onRefreshApps()
+                                    }
+                                    showAddScenarioDialog = true
+                                }
                                 .testTag("add_scenario_button"),
                             color = colorScheme.primaryContainer.copy(alpha = 0.7f),
                             shape = RoundedCornerShape(10.dp),
@@ -2462,58 +2628,90 @@ private fun InstalledAppsGridPanel(
                             }
                         }
 
-                        LazyRow(
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("cockpit_scenarios_bar"),
-                            horizontalArrangement = Arrangement.spacedBy(if (isComfortHuScale) 8.dp else 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            lazyItems(
-                                items = splitScenarios,
-                                key = { it.id }
-                            ) { scenario ->
-                                Surface(
-                                    modifier = Modifier
-                                        .heightIn(min = scenarioChipMinHeight)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .clickable { onLaunchScenario(scenario) }
-                                        .testTag("scenario_chip_${scenario.id}"),
-                                    color = colorScheme.surfaceVariant,
-                                    shape = RoundedCornerShape(10.dp),
-                                    border = BorderStroke(1.dp, colorScheme.outline)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(
-                                            horizontal = if (isComfortHuScale) 12.dp else 10.dp,
-                                            vertical = if (isComfortHuScale) 8.dp else 7.dp
-                                        ),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        if (splitScenarios.isEmpty()) {
+                            Surface(
+                                modifier = Modifier
+                                    .heightIn(min = scenarioChipMinHeight)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { onRestoreDefaultScenarios() }
+                                    .testTag("restore_default_scenarios_btn"),
+                                color = colorScheme.surfaceVariant,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, colorScheme.outline)
+                            ) {
+                                Text(
+                                    text = "Восстановить пары (2ГИС, Навигатор)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = vw.accentBlue,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                                )
+                            }
+                        } else {
+                            LazyRow(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("cockpit_scenarios_bar"),
+                                horizontalArrangement = Arrangement.spacedBy(if (isComfortHuScale) 8.dp else 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                lazyItems(
+                                    items = splitScenarios,
+                                    key = { it.id }
+                                ) { scenario ->
+                                    val isCurrentPair = activeScenarioId == scenario.id
+                                    Surface(
+                                        modifier = Modifier
+                                            .heightIn(min = scenarioChipMinHeight)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable { onLaunchScenario(scenario) }
+                                            .testTag("scenario_chip_${scenario.id}"),
+                                        color = if (isCurrentPair) colorScheme.primaryContainer.copy(alpha = 0.55f) else colorScheme.surfaceVariant,
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (isCurrentPair) colorScheme.primary else colorScheme.outline
+                                        )
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Default.PlayArrow,
-                                            contentDescription = null,
-                                            tint = vw.accentBlue,
-                                            modifier = Modifier.size(if (isComfortHuScale) 16.dp else 14.dp)
-                                        )
-                                        Text(
-                                            text = scenario.name,
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                fontFamily = FontFamily.SansSerif,
-                                                fontSize = if (isComfortHuScale) 12.5.sp else 11.5.sp,
-                                                fontWeight = FontWeight.SemiBold
+                                        Row(
+                                            modifier = Modifier.padding(
+                                                horizontal = if (isComfortHuScale) 10.dp else 8.dp,
+                                                vertical = if (isComfortHuScale) 7.dp else 6.dp
                                             ),
-                                            color = colorScheme.onSurface,
-                                            maxLines = 1
-                                        )
-                                        if (!scenario.isPreset) {
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
                                             Icon(
-                                                imageVector = Icons.Default.Close,
-                                                contentDescription = "Удалить сценарий ${scenario.name}",
+                                                imageVector = Icons.Default.PlayArrow,
+                                                contentDescription = null,
+                                                tint = if (isCurrentPair) colorScheme.primary else vw.accentBlue,
+                                                modifier = Modifier.size(if (isComfortHuScale) 15.dp else 14.dp)
+                                            )
+                                            Text(
+                                                text = scenario.name,
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontFamily = FontFamily.SansSerif,
+                                                    fontSize = if (isComfortHuScale) 12.5.sp else 11.5.sp,
+                                                    fontWeight = FontWeight.SemiBold
+                                                ),
+                                                color = if (isCurrentPair) colorScheme.onPrimaryContainer else colorScheme.onSurface,
+                                                maxLines = 1
+                                            )
+                                            Icon(
+                                                imageVector = Icons.Default.Edit,
+                                                contentDescription = "Переименовать пару ${scenario.name}",
                                                 tint = colorScheme.onSurfaceVariant,
                                                 modifier = Modifier
-                                                    .size(if (isComfortHuScale) 18.dp else 16.dp)
+                                                    .size(if (isComfortHuScale) 17.dp else 15.dp)
+                                                    .clip(CircleShape)
+                                                    .clickable { renameTargetScenario = scenario }
+                                                    .testTag("rename_scenario_${scenario.id}")
+                                            )
+                                            Icon(
+                                                imageVector = Icons.Default.Close,
+                                                contentDescription = "Удалить пару ${scenario.name}",
+                                                tint = colorScheme.onSurfaceVariant,
+                                                modifier = Modifier
+                                                    .size(if (isComfortHuScale) 17.dp else 15.dp)
                                                     .clip(CircleShape)
                                                     .clickable { onDeleteScenario(scenario.id) }
                                                     .testTag("delete_scenario_${scenario.id}")
@@ -2524,6 +2722,16 @@ private fun InstalledAppsGridPanel(
                             }
                         }
                     }
+
+                    // VW-style compact telemetry, ambient music, navigator quick-start & stream status widgets
+                    VwCockpitDashboardWidgets(
+                        mediaState = mediaState,
+                        runtimeState = runtimeState,
+                        compact = !isComfortHuScale,
+                        onQuickLaunchNavigator = onQuickLaunchNavigator,
+                        onPlayPause = onPlayPause,
+                        onNextTrack = onNextTrack
+                    )
 
                     Box(
                         modifier = Modifier
@@ -2618,10 +2826,22 @@ private fun InstalledAppsGridPanel(
     if (showAddScenarioDialog) {
         CreateSplitScenarioDialog(
             installedApps = allApps.ifEmpty { apps },
+            onRefreshApps = onRefreshApps,
             onDismiss = { showAddScenarioDialog = false },
             onSave = { name, pPkg, pLabel, sPkg, sLabel ->
                 onAddScenario(name, pPkg, pLabel, sPkg, sLabel)
                 showAddScenarioDialog = false
+            }
+        )
+    }
+
+    renameTargetScenario?.let { target ->
+        RenameSplitScenarioDialog(
+            pair = target,
+            onDismiss = { renameTargetScenario = null },
+            onConfirm = { newName ->
+                onRenameScenario(target.id, newName)
+                renameTargetScenario = null
             }
         )
     }
@@ -2866,14 +3086,24 @@ private fun ManageAutoAppsDialog(
 @Composable
 private fun CreateSplitScenarioDialog(
     installedApps: List<InstalledAppInfo>,
+    onRefreshApps: () -> Unit,
     onDismiss: () -> Unit,
     onSave: (String, String, String, String, String) -> Unit
 ) {
     val colorScheme = MaterialTheme.colorScheme
     var searchQuery by remember { mutableStateOf("") }
+    var customPairName by remember { mutableStateOf("") }
     var editingSlot by remember { mutableIntStateOf(1) }
+
+    LaunchedEffect(Unit) {
+        if (installedApps.isEmpty()) {
+            onRefreshApps()
+        }
+    }
+
     val initialFirst = remember(installedApps) {
-        installedApps.firstOrNull { it.packageName == SplitScreenPairPreferences.PKG_YANDEX_MAPS }
+        installedApps.firstOrNull { it.packageName == SplitScreenPairPreferences.PKG_2GIS }
+            ?: installedApps.firstOrNull { it.packageName == SplitScreenPairPreferences.PKG_YANDEX_MAPS }
             ?: installedApps.firstOrNull()
     }
     val initialSecond = remember(installedApps, initialFirst) {
@@ -2883,21 +3113,19 @@ private fun CreateSplitScenarioDialog(
         } ?: installedApps.firstOrNull { it.packageName != initialFirst?.packageName }
     }
     var firstPkg by remember {
-        mutableStateOf(initialFirst?.packageName ?: SplitScreenPairPreferences.PKG_YANDEX_MAPS)
+        mutableStateOf(initialFirst?.packageName ?: SplitScreenPairPreferences.PKG_2GIS)
     }
     var firstLabel by remember {
-        mutableStateOf(initialFirst?.label ?: "Яндекс Карты")
+        mutableStateOf(initialFirst?.label ?: "2ГИС")
     }
     var secondPkg by remember {
         mutableStateOf(
-            initialSecond?.packageName
-                ?: if (initialFirst == null) SplitScreenPairPreferences.PKG_YANDEX_MUSIC else ""
+            initialSecond?.packageName ?: SplitScreenPairPreferences.SLOT_APP_MEDIA
         )
     }
     var secondLabel by remember {
         mutableStateOf(
-            initialSecond?.label
-                ?: if (initialFirst == null) "Яндекс Музыка" else "Только 1 окно"
+            initialSecond?.label ?: "Медиа"
         )
     }
 
@@ -2938,6 +3166,16 @@ private fun CreateSplitScenarioDialog(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                OutlinedTextField(
+                    value = customPairName,
+                    onValueChange = { customPairName = it },
+                    placeholder = { Text("Название пары (необязательно)") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("scenario_name_input")
+                )
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -3001,9 +3239,45 @@ private fun CreateSplitScenarioDialog(
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(220.dp),
+                        .height(210.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
+                    item(key = "slot_media_option") {
+                        val isMediaSelected = currentSlotPkg == SplitScreenPairPreferences.SLOT_APP_MEDIA
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    if (editingSlot == 1) {
+                                        firstPkg = SplitScreenPairPreferences.SLOT_APP_MEDIA
+                                        firstLabel = "Медиа"
+                                    } else {
+                                        secondPkg = SplitScreenPairPreferences.SLOT_APP_MEDIA
+                                        secondLabel = "Медиа"
+                                    }
+                                }
+                                .testTag("scenario_picker_media_option"),
+                            color = if (isMediaSelected) {
+                                colorScheme.primaryContainer.copy(alpha = 0.55f)
+                            } else {
+                                colorScheme.surfaceVariant
+                            },
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (isMediaSelected) colorScheme.primary else colorScheme.outline.copy(alpha = 0.4f)
+                            )
+                        ) {
+                            Text(
+                                text = "Медиаплеер Кокпита (встроенный плеер VW)",
+                                style = MaterialTheme.typography.labelMedium,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp)
+                            )
+                        }
+                    }
+
                     item(key = "slot_none_option") {
                         val isNoneSelected = currentSlotPkg.isBlank()
                         Surface(
@@ -3118,6 +3392,7 @@ private fun CreateSplitScenarioDialog(
                 enabled = firstPkg.isNotBlank() || secondPkg.isNotBlank(),
                 onClick = {
                     val autoName = when {
+                        customPairName.trim().isNotEmpty() -> customPairName.trim()
                         firstPkg.isBlank() -> "Кокпит + $secondLabel"
                         secondPkg.isBlank() -> firstLabel
                         else -> "$firstLabel + $secondLabel"
@@ -3135,6 +3410,282 @@ private fun CreateSplitScenarioDialog(
             }
         }
     )
+}
+
+@Composable
+private fun RenameSplitScenarioDialog(
+    pair: SplitScreenPair,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit
+) {
+    var pairName by remember(pair.id) { mutableStateOf(pair.name) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        modifier = Modifier.testTag("rename_split_scenario_dialog"),
+        title = {
+            Text(
+                text = "Переименовать пару",
+                style = MaterialTheme.typography.titleMedium
+            )
+        },
+        text = {
+            OutlinedTextField(
+                value = pairName,
+                onValueChange = { pairName = it },
+                placeholder = { Text("Введите название пары…") },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("rename_scenario_input")
+            )
+        },
+        confirmButton = {
+            Button(
+                enabled = pairName.trim().isNotEmpty(),
+                onClick = { onConfirm(pairName.trim()) },
+                modifier = Modifier.testTag("rename_scenario_confirm_btn")
+            ) {
+                Text("Сохранить")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Отмена")
+            }
+        }
+    )
+}
+
+@Composable
+private fun VwCockpitDashboardWidgets(
+    mediaState: MediaState,
+    runtimeState: BridgeRuntimeState,
+    compact: Boolean,
+    onQuickLaunchNavigator: () -> Unit,
+    onPlayPause: () -> Unit,
+    onNextTrack: () -> Unit
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val vw = MaterialTheme.vwColors
+    val cardHeight = if (compact) 58.dp else 64.dp
+    val projStats = runtimeState.projectionStats
+    val w = projStats.width.takeIf { it > 0 } ?: runtimeState.configuredWidth
+    val h = projStats.height.takeIf { it > 0 } ?: runtimeState.configuredHeight
+    val fps = projStats.fps.takeIf { it > 0 } ?: 30
+    val bitrateKbps = (runtimeState.configuredBitrateBps / 1_000).coerceAtLeast(800)
+    val isUsbConnected = runtimeState.transportState is UsbTransportState.Connected
+
+    LazyRow(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("vw_cockpit_widgets_row"),
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        // 1. Бортовой компьютер / МФА
+        item(key = "widget_mfa") {
+            Surface(
+                modifier = Modifier
+                    .widthIn(min = 148.dp, max = 186.dp)
+                    .height(cardHeight)
+                    .testTag("vw_widget_mfa"),
+                color = colorScheme.surfaceVariant,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, colorScheme.outline)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "МФА • ПОТОК",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.5.sp
+                        ),
+                        color = vw.mfaNumberAccent,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = formatNumberWithMutedZeros(
+                            text = "${formatDimensionsWithThousands(w, h)} • ${formatThousands(fps)} fps",
+                            normalColor = colorScheme.onSurface,
+                            mutedZeroColor = vw.mutedZeroColor
+                        ),
+                        style = MaterialTheme.typography.labelMedium.tabular().copy(
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = if (compact) 11.5.sp else 12.5.sp
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
+        // 2. Медиаплеер со спокойной светомузыкой
+        item(key = "widget_media") {
+            Surface(
+                modifier = Modifier
+                    .widthIn(min = 185.dp, max = 230.dp)
+                    .height(cardHeight)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(onClick = onPlayPause)
+                    .testTag("vw_widget_media"),
+                color = colorScheme.surfaceVariant,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, colorScheme.outline)
+            ) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    VwAmbientMusicBar(
+                        isPlaying = mediaState.isPlaying,
+                        modifier = Modifier.fillMaxWidth(),
+                        height = 2.5.dp
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 9.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = mediaState.title,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 11.5.sp
+                                ),
+                                color = colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = mediaState.artist,
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                color = colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(
+                            onClick = onNextTrack,
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(
+                                imageVector = CockpitIcons.SkipNext,
+                                contentDescription = "Следующий трек",
+                                tint = vw.accentBlue,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Быстрый запуск Яндекс Навигатора
+        item(key = "widget_navigator") {
+            Surface(
+                modifier = Modifier
+                    .widthIn(min = 148.dp, max = 184.dp)
+                    .height(cardHeight)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(onClick = onQuickLaunchNavigator)
+                    .testTag("vw_widget_navigator"),
+                color = colorScheme.primaryContainer.copy(alpha = 0.55f),
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, colorScheme.primary.copy(alpha = 0.55f))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = CockpitIcons.Map,
+                        contentDescription = "Яндекс Навигатор",
+                        tint = colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        Text(
+                            text = "Навигатор",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp
+                            ),
+                            color = colorScheme.onSurface,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = "Быстрый старт",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            color = colorScheme.primary,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+
+        // 4. Статус подключения и потока
+        item(key = "widget_connection") {
+            Surface(
+                modifier = Modifier
+                    .widthIn(min = 152.dp, max = 196.dp)
+                    .height(cardHeight)
+                    .testTag("vw_widget_connection"),
+                color = colorScheme.surfaceVariant,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, colorScheme.outline)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(if (isUsbConnected) vw.statusActiveDot else vw.accentBlue)
+                        )
+                        Text(
+                            text = if (isUsbConnected) "USB АКТИВЕН" else "ОЖИДАНИЕ USB",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = if (isUsbConnected) vw.statusActiveDot else vw.accentBlue,
+                            maxLines = 1
+                        )
+                    }
+                    val videoFrames = runtimeState.channelFrameCounts[com.example.protocol.carlife.CarLifeChannel.VIDEO] ?: 0L
+                    Text(
+                        text = formatNumberWithMutedZeros(
+                            text = "${formatThousands(bitrateKbps)} кбит/с • ${formatThousands(videoFrames)} к.",
+                            normalColor = colorScheme.onSurface,
+                            mutedZeroColor = vw.mutedZeroColor
+                        ),
+                        style = MaterialTheme.typography.labelSmall.tabular().copy(fontSize = 11.sp),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable

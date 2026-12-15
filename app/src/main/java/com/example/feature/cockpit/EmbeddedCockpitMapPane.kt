@@ -345,15 +345,11 @@ fun EmbeddedCockpitMapPane(
                                 ViewGroup.LayoutParams.MATCH_PARENT
                             )
                         }
-                        val safeWebViewContext = if (ctx is android.app.Activity) {
-                            ctx
-                        } else {
-                            ctx.applicationContext ?: ctx
-                        }
+                        val fallbackAppCtx = ctx.applicationContext ?: ctx
                         val createdWebView = runCatching {
-                            WebView(safeWebViewContext)
-                        }.recoverCatching {
                             WebView(ctx)
+                        }.recoverCatching {
+                            WebView(fallbackAppCtx)
                         }.onFailure { err ->
                             isPageLoading = false
                             loadErrorMessage = "WebView недоступен (${err.javaClass.simpleName}): ${err.message ?: "проверьте System WebView"}"
@@ -382,6 +378,7 @@ fun EmbeddedCockpitMapPane(
                                         cm.setAcceptThirdPartyCookies(this, true)
                                     }
 
+                                    setInitialScale(0)
                                     @Suppress("DEPRECATION")
                                     settings.apply {
                                         javaScriptEnabled = true
@@ -389,7 +386,8 @@ fun EmbeddedCockpitMapPane(
                                         databaseEnabled = true
                                         setGeolocationEnabled(true)
                                         useWideViewPort = true
-                                        loadWithOverviewMode = true
+                                        loadWithOverviewMode = false
+                                        textZoom = 100
                                         builtInZoomControls = false
                                         displayZoomControls = false
                                         setSupportZoom(true)

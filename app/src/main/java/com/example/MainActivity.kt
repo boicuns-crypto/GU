@@ -35,6 +35,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -174,12 +175,15 @@ import com.example.ui.settings.ScreenAndGeometrySettingsCard
 import com.example.ui.settings.ScreenKeepAliveSettingsCard
 import com.example.ui.settings.TouchSensitivitySettingsCard
 import com.example.ui.theme.CockpitIcons
+import com.example.ui.theme.CockpitTheme
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.MyApplicationTheme
 import com.example.ui.theme.ThemeMode
 import com.example.ui.theme.ThemePreferences
 import com.example.ui.theme.formatDimensionsWithThousands
+import com.example.ui.theme.formatNumberWithMutedZeros
 import com.example.ui.theme.formatThousands
+import com.example.ui.theme.resolveEffectiveCockpitTheme
 import com.example.ui.theme.resolveIsDarkTheme
 import com.example.ui.theme.tabular
 import com.example.ui.theme.vwColors
@@ -288,10 +292,17 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val activeThemeMode by ThemePreferences.themeMode.collectAsState()
+            val activeCockpitTheme by ThemePreferences.cockpitTheme.collectAsState()
             val runtimeState by BridgeTelemetryBus.runtimeState.collectAsStateWithLifecycle()
             val keepAliveConfig by ScreenKeepAlivePreferences.config.collectAsStateWithLifecycle()
             val uiLayoutConfig by CarLifeUiLayoutPreferences.config.collectAsStateWithLifecycle()
-            val isDarkTheme = resolveIsDarkTheme(activeThemeMode)
+            val systemDark = isSystemInDarkTheme()
+            val effectiveCockpit = resolveEffectiveCockpitTheme(
+                cockpitTheme = activeCockpitTheme,
+                themeMode = activeThemeMode,
+                isSystemDark = systemDark
+            )
+            val isDarkTheme = effectiveCockpit != CockpitTheme.VW_DAYLIGHT
             val usbConnectedEpoch = (runtimeState.transportState as? UsbTransportState.Connected)?.connectedAtEpochMs ?: 0L
             val isUsbConnected = usbConnectedEpoch > 0L
             val isStreamingOrProjecting = runtimeState.isVideoChannelReadyForStreaming ||
@@ -312,6 +323,7 @@ class MainActivity : ComponentActivity() {
             }
 
             LaunchedEffect(keepAliveConfig.allowYouTubeRotation, isYouTubeActive, isUsbConnected) {
+                if (isInMultiWindowMode) return@LaunchedEffect
                 val targetOrientation = ScreenKeepAliveManager.resolveActivityScreenOrientation(
                     config = keepAliveConfig,
                     isYouTubeActive = isYouTubeActive
@@ -341,7 +353,10 @@ class MainActivity : ComponentActivity() {
                 insetsController.isAppearanceLightStatusBars = !isDarkTheme
                 insetsController.isAppearanceLightNavigationBars = !isDarkTheme
             }
-            MyApplicationTheme(themeMode = activeThemeMode) {
+            MyApplicationTheme(
+                themeMode = activeThemeMode,
+                cockpitTheme = activeCockpitTheme
+            ) {
                 CarLifeBridgeApp(
                     onRequestMediaProjection = {
                         requestScreenCapturePermission()
@@ -942,10 +957,11 @@ fun CarLifeBridgeApp(
     val shizukuStatus by CarLifeShizukuManager.status.collectAsStateWithLifecycle()
 
     val isMirrorOnly = AppEditionConfig.isMirrorOnly
-    // Full Edition: 0 = «Лаунчер», 1 = «Подключение», 2 = «Настройки»
-    // Mirror-Only Edition: 1 = «Подключение» (default), 2 = «Настройки»
-    var selectedTab by rememberSaveable { mutableIntStateOf(if (isMirrorOnly) 1 else 0) }
-    val effectiveSelectedTab = if (isMirrorOnly && selectedTab == 0) 1 else selectedTab
+    // Full Edition: 0 = «Лаунчер», 2 = «Настройки» («Подключение» открывается внутри настроек)
+    // Mirror-Only Edition: 2 = «Настройки» с открытым разделом «Подключение»
+    var selectedTab by rememberSaveable { mutableIntStateOf(if (isMirrorOnly) 2 else 0) }
+    var showConnectionInSettings by rememberSaveable { mutableStateOf(isMirrorOnly) }
+    val effectiveSelectedTab = if (isMirrorOnly || selectedTab == 1) 2 else selectedTab
     var showSetupGuide by rememberSaveable { mutableStateOf(false) }
 
     val returnToCockpitNonce by FloatingCockpitOverlayState.returnToCockpitNonce.collectAsStateWithLifecycle()
@@ -954,7 +970,8 @@ fun CarLifeBridgeApp(
         if (returnToCockpitNonce > lastHandledReturnNonce) {
             lastHandledReturnNonce = returnToCockpitNonce
             showSetupGuide = false
-            selectedTab = if (isMirrorOnly) 1 else 0
+            showConnectionInSettings = false
+            selectedTab = if (isMirrorOnly) 2 else 0
             CockpitUiStateController.navigateHomeInCockpit()
         }
     }
@@ -1024,7 +1041,7 @@ fun CarLifeBridgeApp(
         }
     }
 
-    LaunchedEffect(selectedTab, a11yEnabled, hasMediaProjectionToken, runtimeState.transportState, shizukuStatus) {
+    LaunchedEffect(selectedTab, showConnectionInSettings, a11yEnabled, hasMediaProjectionToken, runtimeState.transportState, shizukuStatus) {
         while (isActive) {
             val latest = evaluateSetupChecklist(
                 context = context,
@@ -1039,7 +1056,7 @@ fun CarLifeBridgeApp(
             )
             checklistStatus = latest
             permissionsSnapshot = latestPerms
-            delay(if (selectedTab == 1) 1_000L else 5_000L)
+            delay(if (showConnectionInSettings) 1_000L else 5_000L)
         }
     }
 
@@ -1077,15 +1094,17 @@ fun CarLifeBridgeApp(
     val vw = MaterialTheme.vwColors
 
     val showPhoneTopBar = isMirrorOnly || effectiveSelectedTab != 0
-    val defaultTab = if (isMirrorOnly) 1 else 0
+    val defaultTab = if (isMirrorOnly) 2 else 0
 
     BackHandler(
         enabled = showSetupGuide ||
+            (effectiveSelectedTab == 2 && showConnectionInSettings) ||
             (effectiveSelectedTab == 0 && CockpitUiStateController.canNavigateBackInCockpit()) ||
             effectiveSelectedTab != defaultTab
     ) {
         when {
             showSetupGuide -> showSetupGuide = false
+            effectiveSelectedTab == 2 && showConnectionInSettings -> showConnectionInSettings = false
             effectiveSelectedTab == 0 -> CockpitUiStateController.navigateBackInCockpit()
             else -> selectedTab = defaultTab
         }
@@ -1163,7 +1182,8 @@ fun CarLifeBridgeApp(
                                         .fillMaxWidth()
                                         .height(50.dp)
                                         .padding(horizontal = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     if (!isMirrorOnly) {
                                         VwBottomNavItem(
@@ -1171,26 +1191,38 @@ fun CarLifeBridgeApp(
                                             icon = CockpitIcons.AppsGrid,
                                             selected = effectiveSelectedTab == 0,
                                             testTag = "nav_app_launcher",
-                                            onClick = { selectedTab = 0 },
+                                            onClick = {
+                                                showConnectionInSettings = false
+                                                selectedTab = 0
+                                            },
                                             modifier = Modifier.weight(1f)
                                         )
                                     }
-                                    VwBottomNavItem(
-                                        label = "Подключение",
-                                        icon = Icons.Default.CheckCircle,
-                                        selected = effectiveSelectedTab == 1,
-                                        testTag = "nav_setup_checklist",
-                                        onClick = { selectedTab = 1 },
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    VwBottomNavItem(
-                                        label = "Настройки",
-                                        icon = Icons.Default.Settings,
-                                        selected = effectiveSelectedTab == 2,
-                                        testTag = "nav_settings",
-                                        onClick = { selectedTab = 2 },
-                                        modifier = Modifier.weight(1f)
-                                    )
+                                    Surface(
+                                        modifier = Modifier
+                                            .size(44.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable {
+                                                showConnectionInSettings = false
+                                                selectedTab = 2
+                                            }
+                                            .testTag("nav_settings"),
+                                        color = if (effectiveSelectedTab == 2) colorScheme.primaryContainer else colorScheme.surfaceVariant,
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (effectiveSelectedTab == 2) colorScheme.primary else colorScheme.outline
+                                        )
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Default.Settings,
+                                                contentDescription = "Настройки",
+                                                tint = if (effectiveSelectedTab == 2) colorScheme.primary else colorScheme.onSurface,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                    }
                                 }
                                 HorizontalDivider(
                                     thickness = 1.dp,
@@ -1220,7 +1252,7 @@ fun CarLifeBridgeApp(
             if (isLandscape && (effectiveSelectedTab != 0 || isMirrorOnly)) {
                 Surface(
                     modifier = Modifier
-                        .width(132.dp)
+                        .width(110.dp)
                         .fillMaxHeight(),
                     color = vw.topBarContainer,
                     shadowElevation = 0.dp
@@ -1240,25 +1272,38 @@ fun CarLifeBridgeApp(
                                     icon = CockpitIcons.AppsGrid,
                                     selected = effectiveSelectedTab == 0,
                                     testTag = "nav_app_launcher",
-                                    onClick = { selectedTab = 0 }
+                                    onClick = {
+                                        showConnectionInSettings = false
+                                        selectedTab = 0
+                                    }
                                 )
-                                Spacer(modifier = Modifier.height(8.dp))
+                                Spacer(modifier = Modifier.height(10.dp))
                             }
-                            VwRailNavItem(
-                                label = "Подключение",
-                                icon = Icons.Default.CheckCircle,
-                                selected = effectiveSelectedTab == 1,
-                                testTag = "nav_setup_checklist",
-                                onClick = { selectedTab = 1 }
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            VwRailNavItem(
-                                label = "Настройки",
-                                icon = Icons.Default.Settings,
-                                selected = effectiveSelectedTab == 2,
-                                testTag = "nav_settings",
-                                onClick = { selectedTab = 2 }
-                            )
+                            Surface(
+                                modifier = Modifier
+                                    .size(52.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        showConnectionInSettings = false
+                                        selectedTab = 2
+                                    }
+                                    .testTag("nav_settings"),
+                                color = if (effectiveSelectedTab == 2) colorScheme.primaryContainer else colorScheme.surfaceVariant,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (effectiveSelectedTab == 2) colorScheme.primary else colorScheme.outline
+                                )
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Default.Settings,
+                                        contentDescription = "Настройки",
+                                        tint = if (effectiveSelectedTab == 2) colorScheme.primary else colorScheme.onSurface,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
                         }
                         Box(
                             modifier = Modifier
@@ -1306,160 +1351,216 @@ fun CarLifeBridgeApp(
                         },
                         isShizukuMode = runtimeState.appMode == AppMode.SHIZUKU_COCKPIT,
                         selectedTab = effectiveSelectedTab,
-                        onSelectTab = { selectedTab = it },
+                        onSelectTab = { nextTab ->
+                            if (nextTab == 1) {
+                                showConnectionInSettings = true
+                                selectedTab = 2
+                            } else {
+                                showConnectionInSettings = false
+                                selectedTab = nextTab
+                            }
+                        },
                         modifier = Modifier.fillMaxSize()
                     )
 
-                    1 -> OnboardingChecklistScreen(
-                        status = checklistStatus,
-                        permissions = permissionsSnapshot,
-                        runtimeState = runtimeState,
-                        onSelectAppMode = ::handleSelectAppMode,
-                        onGrantBasicRuntimePermissions = { missing ->
-                            if (missing.isNotEmpty()) {
-                                runtimePermissionsBatchLauncher.launch(missing.toTypedArray())
-                            }
-                        },
-                        onRequestSingleRuntimePermission = { perm ->
-                            runtimePermissionsBatchLauncher.launch(arrayOf(perm))
-                        },
-                        onRequestBatteryUnrestricted = {
-                            requestIgnoreBatteryOptimizations(context)
-                        },
-                        onRequestOverlayPermission = {
-                            openOverlayPermissionSettings(context)
-                        },
-                        onOpenAccessibilitySettings = {
-                            CarLifeAccessibilityService.openAccessibilitySettings(context)
-                        },
-                        onOpenAppDetailsSettings = {
-                            openAppDetailsSettings(context)
-                        },
-                        onOpenNotificationListenerSettings = {
-                            MediaPlayerController.openNotificationListenerSettings(context)
-                        },
-                        onRequestOrOpenShizuku = {
-                            val latestShizuku = CarLifeShizukuManager.refreshStatus(context)
-                            if (latestShizuku.isBinderAlive) {
-                                CarLifeShizukuManager.requestPermission(context)
-                            } else {
-                                openShizukuAppOrPage(context)
-                            }
-                            refreshAllPermissionsAndChecklist()
-                        },
-                        onRequestMediaProjection = onRequestMediaProjection,
-                        onScanAndAttachUsb = onStartOrScanBridge,
-                        onOpenLauncherTab = { selectedTab = 0 },
-                        onOpenSetupGuide = { showSetupGuide = true }
-                    )
-
-                    2 -> UnifiedSettingsAndDiagnosticsScreen(
-                        state = runtimeState,
-                        mediaState = mediaState,
-                        checklistStatus = checklistStatus,
-                        permissions = permissionsSnapshot,
-                        isAutoHuResolution = runtimeState.isAutoHuResolution,
-                        configuredWidth = runtimeState.configuredWidth,
-                        configuredHeight = runtimeState.configuredHeight,
-                        configuredBitrateKbps = runtimeState.configuredBitrateBps / 1_000,
-                        onSelectAppMode = ::handleSelectAppMode,
-                        onSelectAutoResolution = {
-                            val currentBitrate = runtimeState.configuredBitrateBps
-                            val isSessionBusy = runtimeState.projectionStats.isRunning ||
-                                runtimeState.isVideoChannelReadyForStreaming ||
-                                runtimeState.transportState is UsbTransportState.Connected
-                            BridgeTelemetryBus.setVideoResolutionPreference(
-                                isAuto = true,
-                                context = context
-                            )
-                            val updated = BridgeTelemetryBus.runtimeState.value
-                            configuredWidth = updated.configuredWidth
-                            configuredHeight = updated.configuredHeight
-                            if (!isSessionBusy) {
-                                CarLifeLauncherRepository.markLauncherActiveOnDisplay(
-                                    displayId = updated.projectionStats.virtualDisplayId,
-                                    width = updated.configuredWidth,
-                                    height = updated.configuredHeight,
-                                    bitrateBps = currentBitrate
+                    else -> if (showConnectionInSettings) {
+                        Column(
+                            modifier = Modifier.fillMaxSize(),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .widthIn(max = 680.dp)
+                                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = { showConnectionInSettings = false },
+                                    modifier = Modifier
+                                        .heightIn(min = 44.dp)
+                                        .testTag("connection_back_to_settings_btn"),
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = CockpitIcons.ArrowBack,
+                                        contentDescription = "Назад в настройки",
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Назад в настройки")
+                                }
+                                Text(
+                                    text = "Подключение и доступы",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            val cfgIntent = Intent(context, BridgeForegroundService::class.java).apply {
-                                action = BridgeForegroundService.ACTION_SET_VIDEO_CONFIG
-                                putExtra(BridgeForegroundService.EXTRA_AUTO_HU_RESOLUTION, true)
-                                putExtra(BridgeForegroundService.EXTRA_BITRATE, currentBitrate)
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth(),
+                                contentAlignment = Alignment.TopCenter
+                            ) {
+                                OnboardingChecklistScreen(
+                                    status = checklistStatus,
+                                    permissions = permissionsSnapshot,
+                                    runtimeState = runtimeState,
+                                    onSelectAppMode = ::handleSelectAppMode,
+                                    onGrantBasicRuntimePermissions = { missing ->
+                                        if (missing.isNotEmpty()) {
+                                            runtimePermissionsBatchLauncher.launch(missing.toTypedArray())
+                                        }
+                                    },
+                                    onRequestSingleRuntimePermission = { perm ->
+                                        runtimePermissionsBatchLauncher.launch(arrayOf(perm))
+                                    },
+                                    onRequestBatteryUnrestricted = {
+                                        requestIgnoreBatteryOptimizations(context)
+                                    },
+                                    onRequestOverlayPermission = {
+                                        openOverlayPermissionSettings(context)
+                                    },
+                                    onOpenAccessibilitySettings = {
+                                        CarLifeAccessibilityService.openAccessibilitySettings(context)
+                                    },
+                                    onOpenAppDetailsSettings = {
+                                        openAppDetailsSettings(context)
+                                    },
+                                    onOpenNotificationListenerSettings = {
+                                        MediaPlayerController.openNotificationListenerSettings(context)
+                                    },
+                                    onRequestOrOpenShizuku = {
+                                        val latestShizuku = CarLifeShizukuManager.refreshStatus(context)
+                                        if (latestShizuku.isBinderAlive) {
+                                            CarLifeShizukuManager.requestPermission(context)
+                                        } else {
+                                            openShizukuAppOrPage(context)
+                                        }
+                                        refreshAllPermissionsAndChecklist()
+                                    },
+                                    onRequestMediaProjection = onRequestMediaProjection,
+                                    onScanAndAttachUsb = onStartOrScanBridge,
+                                    onOpenLauncherTab = {
+                                        showConnectionInSettings = false
+                                        selectedTab = 0
+                                    },
+                                    onOpenSetupGuide = { showSetupGuide = true }
+                                )
                             }
-                            safeStartService(context, cfgIntent)
-                        },
-                        onSelectResolution = { w, h ->
-                            configuredWidth = w
-                            configuredHeight = h
-                            val currentBitrate = runtimeState.configuredBitrateBps
-                            val isSessionBusy = runtimeState.projectionStats.isRunning ||
-                                runtimeState.isVideoChannelReadyForStreaming ||
-                                runtimeState.transportState is UsbTransportState.Connected
-                            BridgeTelemetryBus.setVideoResolutionPreference(
-                                isAuto = false,
-                                width = w,
-                                height = h,
-                                context = context
-                            )
-                            if (!isSessionBusy) {
-                                BridgeTelemetryBus.updateState {
-                                    it.copy(
-                                        projectionStats = it.projectionStats.copy(width = w, height = h)
+                        }
+                    } else {
+                        UnifiedSettingsAndDiagnosticsScreen(
+                            state = runtimeState,
+                            mediaState = mediaState,
+                            checklistStatus = checklistStatus,
+                            permissions = permissionsSnapshot,
+                            isAutoHuResolution = runtimeState.isAutoHuResolution,
+                            configuredWidth = runtimeState.configuredWidth,
+                            configuredHeight = runtimeState.configuredHeight,
+                            configuredBitrateKbps = runtimeState.configuredBitrateBps / 1_000,
+                            onSelectAppMode = ::handleSelectAppMode,
+                            onSelectAutoResolution = {
+                                val currentBitrate = runtimeState.configuredBitrateBps
+                                val isSessionBusy = runtimeState.projectionStats.isRunning ||
+                                    runtimeState.isVideoChannelReadyForStreaming ||
+                                    runtimeState.transportState is UsbTransportState.Connected
+                                BridgeTelemetryBus.setVideoResolutionPreference(
+                                    isAuto = true,
+                                    context = context
+                                )
+                                val updated = BridgeTelemetryBus.runtimeState.value
+                                configuredWidth = updated.configuredWidth
+                                configuredHeight = updated.configuredHeight
+                                if (!isSessionBusy) {
+                                    CarLifeLauncherRepository.markLauncherActiveOnDisplay(
+                                        displayId = updated.projectionStats.virtualDisplayId,
+                                        width = updated.configuredWidth,
+                                        height = updated.configuredHeight,
+                                        bitrateBps = currentBitrate
                                     )
                                 }
-                                CarLifeLauncherRepository.markLauncherActiveOnDisplay(
-                                    displayId = runtimeState.projectionStats.virtualDisplayId,
+                                val cfgIntent = Intent(context, BridgeForegroundService::class.java).apply {
+                                    action = BridgeForegroundService.ACTION_SET_VIDEO_CONFIG
+                                    putExtra(BridgeForegroundService.EXTRA_AUTO_HU_RESOLUTION, true)
+                                    putExtra(BridgeForegroundService.EXTRA_BITRATE, currentBitrate)
+                                }
+                                safeStartService(context, cfgIntent)
+                            },
+                            onSelectResolution = { w, h ->
+                                configuredWidth = w
+                                configuredHeight = h
+                                val currentBitrate = runtimeState.configuredBitrateBps
+                                val isSessionBusy = runtimeState.projectionStats.isRunning ||
+                                    runtimeState.isVideoChannelReadyForStreaming ||
+                                    runtimeState.transportState is UsbTransportState.Connected
+                                BridgeTelemetryBus.setVideoResolutionPreference(
+                                    isAuto = false,
                                     width = w,
                                     height = h,
-                                    bitrateBps = currentBitrate
+                                    context = context
                                 )
-                            }
-                            val cfgIntent = Intent(context, BridgeForegroundService::class.java).apply {
-                                action = BridgeForegroundService.ACTION_SET_VIDEO_CONFIG
-                                putExtra(BridgeForegroundService.EXTRA_AUTO_HU_RESOLUTION, false)
-                                putExtra(BridgeForegroundService.EXTRA_WIDTH, w)
-                                putExtra(BridgeForegroundService.EXTRA_HEIGHT, h)
-                                putExtra(BridgeForegroundService.EXTRA_BITRATE, currentBitrate)
-                            }
-                            safeStartService(context, cfgIntent)
-                        },
-                        onSelectBitrate = { kbps ->
-                            configuredBitrateKbps = kbps
-                            val bps = kbps * 1_000
-                            val w = runtimeState.configuredWidth
-                            val h = runtimeState.configuredHeight
-                            val isSessionBusy = runtimeState.projectionStats.isRunning ||
-                                runtimeState.isVideoChannelReadyForStreaming ||
-                                runtimeState.transportState is UsbTransportState.Connected
-                            BridgeTelemetryBus.setBitratePreference(bps, context)
-                            if (!isSessionBusy) {
-                                CarLifeLauncherRepository.markLauncherActiveOnDisplay(
-                                    displayId = runtimeState.projectionStats.virtualDisplayId,
-                                    width = w,
-                                    height = h,
-                                    bitrateBps = bps
-                                )
-                            }
-                            val cfgIntent = Intent(context, BridgeForegroundService::class.java).apply {
-                                action = BridgeForegroundService.ACTION_SET_VIDEO_CONFIG
-                                putExtra(BridgeForegroundService.EXTRA_AUTO_HU_RESOLUTION, runtimeState.isAutoHuResolution)
-                                putExtra(BridgeForegroundService.EXTRA_WIDTH, w)
-                                putExtra(BridgeForegroundService.EXTRA_HEIGHT, h)
-                                putExtra(BridgeForegroundService.EXTRA_BITRATE, bps)
-                            }
-                            safeStartService(context, cfgIntent)
-                        },
-                        onOpenOverlaySettings = {
-                            openOverlayPermissionSettings(context)
-                        },
-                        onStartOrScanBridge = onStartOrScanBridge,
-                        onStopBridge = onStopBridge,
-                        onStartProjection = onStartProjection,
-                        onStopProjection = onStopProjection,
-                        onOpenConnectionTab = { selectedTab = 1 }
-                    )
+                                if (!isSessionBusy) {
+                                    BridgeTelemetryBus.updateState {
+                                        it.copy(
+                                            projectionStats = it.projectionStats.copy(width = w, height = h)
+                                        )
+                                    }
+                                    CarLifeLauncherRepository.markLauncherActiveOnDisplay(
+                                        displayId = runtimeState.projectionStats.virtualDisplayId,
+                                        width = w,
+                                        height = h,
+                                        bitrateBps = currentBitrate
+                                    )
+                                }
+                                val cfgIntent = Intent(context, BridgeForegroundService::class.java).apply {
+                                    action = BridgeForegroundService.ACTION_SET_VIDEO_CONFIG
+                                    putExtra(BridgeForegroundService.EXTRA_AUTO_HU_RESOLUTION, false)
+                                    putExtra(BridgeForegroundService.EXTRA_WIDTH, w)
+                                    putExtra(BridgeForegroundService.EXTRA_HEIGHT, h)
+                                    putExtra(BridgeForegroundService.EXTRA_BITRATE, currentBitrate)
+                                }
+                                safeStartService(context, cfgIntent)
+                            },
+                            onSelectBitrate = { kbps ->
+                                configuredBitrateKbps = kbps
+                                val bps = kbps * 1_000
+                                val w = runtimeState.configuredWidth
+                                val h = runtimeState.configuredHeight
+                                val isSessionBusy = runtimeState.projectionStats.isRunning ||
+                                    runtimeState.isVideoChannelReadyForStreaming ||
+                                    runtimeState.transportState is UsbTransportState.Connected
+                                BridgeTelemetryBus.setBitratePreference(bps, context)
+                                if (!isSessionBusy) {
+                                    CarLifeLauncherRepository.markLauncherActiveOnDisplay(
+                                        displayId = runtimeState.projectionStats.virtualDisplayId,
+                                        width = w,
+                                        height = h,
+                                        bitrateBps = bps
+                                    )
+                                }
+                                val cfgIntent = Intent(context, BridgeForegroundService::class.java).apply {
+                                    action = BridgeForegroundService.ACTION_SET_VIDEO_CONFIG
+                                    putExtra(BridgeForegroundService.EXTRA_AUTO_HU_RESOLUTION, runtimeState.isAutoHuResolution)
+                                    putExtra(BridgeForegroundService.EXTRA_WIDTH, w)
+                                    putExtra(BridgeForegroundService.EXTRA_HEIGHT, h)
+                                    putExtra(BridgeForegroundService.EXTRA_BITRATE, bps)
+                                }
+                                safeStartService(context, cfgIntent)
+                            },
+                            onOpenOverlaySettings = {
+                                openOverlayPermissionSettings(context)
+                            },
+                            onStartOrScanBridge = onStartOrScanBridge,
+                            onStopBridge = onStopBridge,
+                            onStartProjection = onStartProjection,
+                            onStopProjection = onStopProjection,
+                            onOpenConnectionTab = { showConnectionInSettings = true }
+                        )
+                    }
                 }
             }
             }
@@ -1469,8 +1570,14 @@ fun CarLifeBridgeApp(
     if (showSetupGuide) {
         SetupGuideScreen(
             onDismiss = { showSetupGuide = false },
-            onOpenConnectionTab = { selectedTab = 1 },
-            onOpenSettingsTab = { selectedTab = 2 },
+            onOpenConnectionTab = {
+                showConnectionInSettings = true
+                selectedTab = 2
+            },
+            onOpenSettingsTab = {
+                showConnectionInSettings = false
+                selectedTab = 2
+            },
             onOpenAppDetailsSettings = { openAppDetailsSettings(context) },
             onOpenAccessibilitySettings = {
                 CarLifeAccessibilityService.openAccessibilitySettings(context)
@@ -2885,6 +2992,7 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
         )
     }
     val activeThemeMode by ThemePreferences.themeMode.collectAsState()
+    val activeCockpitTheme by ThemePreferences.cockpitTheme.collectAsState()
     val steeringWheelConfig by TouchSettingsPreferences.steeringWheelConfig.collectAsStateWithLifecycle()
     val uiLayoutConfig by CarLifeUiLayoutPreferences.config.collectAsStateWithLifecycle()
     val shizukuStatus by CarLifeShizukuManager.status.collectAsStateWithLifecycle()
@@ -2943,12 +3051,12 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         // =========================================================================
-        // 1) РЕЖИМ И ИНТЕРФЕЙС КОКПИТА
+        // 1) CARLIFE И КОКПИТ (включая доступ к разделу «Подключение» и выбор тем VW)
         // =========================================================================
         item {
             SettingsGroupHeader(
-                title = "Режим и интерфейс Кокпита",
-                subtitle = "Переключение режима трансляции, панель приложений и тема VW MIB3",
+                title = "CarLife и кокпит",
+                subtitle = "Режим ГУ, доступ к «Подключению», панель приложений и темы VW",
                 badge = activeAppMode.shortConnectionLabel().uppercase(),
                 testTag = "settings_group_carlife_cockpit"
             )
@@ -3106,24 +3214,6 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
                                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                         color = colorScheme.error
                                     )
-                                    FilledTonalButton(
-                                        onClick = onOpenConnectionTab,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(top = 4.dp)
-                                            .heightIn(min = 48.dp)
-                                            .testTag("settings_open_connection_tab_btn"),
-                                        shape = RoundedCornerShape(10.dp),
-                                        colors = ButtonDefaults.filledTonalButtonColors(
-                                            containerColor = colorScheme.primaryContainer,
-                                            contentColor = colorScheme.onPrimaryContainer
-                                        )
-                                    ) {
-                                        Text(
-                                            text = "Выдать доступы в «Подключении»",
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                    }
                                 }
                             }
                         }
@@ -3189,7 +3279,7 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
                                             text = if (shizukuOk) {
                                                 "Подключить Shizuku UserService"
                                             } else {
-                                                "Включить Shizuku во вкладке «Подключение»"
+                                                "Включить Shizuku в «Подключении»"
                                             },
                                             fontWeight = FontWeight.SemiBold
                                         )
@@ -3197,6 +3287,35 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
                                 }
                             }
                         }
+                    }
+
+                    // Раздел «Подключение» перенесён внутрь настроек и всегда доступен отсюда
+                    FilledTonalButton(
+                        onClick = onOpenConnectionTab,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("settings_open_connection_tab_btn"),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = colorScheme.primaryContainer,
+                            contentColor = colorScheme.onPrimaryContainer
+                        )
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CheckCircle,
+                            contentDescription = "Подключение и доступы",
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (activeReadiness.allMandatoryReady) {
+                                "Подключение, USB и разрешения (${activeReadiness.grantedRequiredCount}/${activeReadiness.totalRequiredCount})"
+                            } else {
+                                "Подключение и доступы (нужно выдать ${activeReadiness.missingRequiredLabels.size})"
+                            },
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
                 }
             }
@@ -3245,19 +3364,19 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Интерфейс Кокпита и тема VW MIB3",
+                                text = "Темы кокпита VW и панель",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = colorScheme.onSurface
                             )
                             Text(
-                                text = "Фиксация левой панели приложений и оформление интерфейса",
+                                text = "Стиль приборной панели Volkswagen, автопереключение День/Ночь и фиксация меню",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = colorScheme.onSurfaceVariant
                             )
                         }
                         Spacer(modifier = Modifier.width(8.dp))
                         VwStatusBadge(
-                            label = activeThemeMode.label,
+                            label = activeCockpitTheme.label,
                             tone = VwBadgeTone.WAITING
                         )
                     }
@@ -3308,6 +3427,72 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
                                 uncheckedTrackColor = colorScheme.surfaceVariant
                             )
                         )
+                    }
+
+                    // 5 curated VW Cockpit Themes (Auto day/night + Dark Cockpit + R-Line + Daylight + Classic MFA)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("cockpit_theme_selector"),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        CockpitTheme.entries.forEach { cTheme ->
+                            val isSelected = activeCockpitTheme == cTheme
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        ThemePreferences.setCockpitTheme(cTheme, context)
+                                        when (cTheme) {
+                                            CockpitTheme.AUTO_DAY_NIGHT -> ThemePreferences.setThemeMode(ThemeMode.SYSTEM, context)
+                                            CockpitTheme.VW_DAYLIGHT -> ThemePreferences.setThemeMode(ThemeMode.LIGHT, context)
+                                            CockpitTheme.VW_DARK_COCKPIT,
+                                            CockpitTheme.VW_R_LINE,
+                                            CockpitTheme.VW_CLASSIC_MFA -> ThemePreferences.setThemeMode(ThemeMode.DARK, context)
+                                        }
+                                    }
+                                    .testTag("cockpit_theme_${cTheme.id}_btn"),
+                                color = if (isSelected) colorScheme.primaryContainer.copy(alpha = 0.6f) else colorScheme.background,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isSelected) colorScheme.primary else colorScheme.outline
+                                )
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = cTheme.label,
+                                            style = MaterialTheme.typography.labelLarge.copy(
+                                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                                            ),
+                                            color = if (isSelected) colorScheme.onPrimaryContainer else colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = cTheme.shortDescription,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    if (isSelected) {
+                                        Icon(
+                                            imageVector = Icons.Default.CheckCircle,
+                                            contentDescription = "Активная тема",
+                                            tint = colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     Row(
@@ -3384,16 +3569,16 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
         }
 
         // =========================================================================
-        // 2) ЭКРАН И ВИДЕОПОТОК
+        // 2) ЭКРАН И ГЕОМЕТРИЯ
         // =========================================================================
         item {
             SettingsGroupHeader(
-                title = "Экран и видеопоток",
-                subtitle = "Геометрия 1 280 × 720, формат 16:9, разрешение и битрейт H.264",
+                title = "Экран и геометрия",
+                subtitle = "Базовое полотно 1 280 × 720 без выреза камеры, 16:9 и видеопоток H.264",
                 badge = if (uiLayoutConfig.force16by9Format) {
-                    "16:9 • ${configuredBitrateKbps}К"
+                    "16:9 • ${formatThousands(configuredBitrateKbps)}К"
                 } else {
-                    "${formatDimensionsWithThousands(configuredWidth, configuredHeight)} • ${configuredBitrateKbps}К"
+                    "${formatDimensionsWithThousands(configuredWidth, configuredHeight)} • ${formatThousands(configuredBitrateKbps)}К"
                 },
                 testTag = "settings_group_screen_geometry"
             )
@@ -3487,17 +3672,21 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
         }
 
         // =========================================================================
-        // 3) ЗЕРКАЛИРОВАНИЕ, ЭКРАН СМАРТФОНА И ТАЧ
+        // 3) ЗЕРКАЛИРОВАНИЕ И МЕДИА (включая DPI, экран, тач, YouTube и USB-звук 0x0003)
         // =========================================================================
         item {
             SettingsGroupHeader(
-                title = "Зеркалирование и экран смартфона",
+                title = "Зеркалирование и медиа",
                 subtitle = if (activeAppMode == AppMode.MIRRORING) {
-                    "DPI потока, 1% OLED, удержание при гашении, автостарт и чувствительность тача"
+                    "DPI потока, экран 1%, тач, поворот YouTube и аудиоканал 0x0003"
                 } else {
-                    "Политика поворота экрана YouTube (дополнительные опции доступны в режиме «Зеркало»)"
+                    "Поворот YouTube и передача звука по USB AOA (канал 0x0003)"
                 },
-                badge = if (activeAppMode == AppMode.MIRRORING) uiLayoutConfig.mirrorDpiPreset.label else "YOUTUBE",
+                badge = if (activeAppMode == AppMode.MIRRORING) {
+                    "${uiLayoutConfig.mirrorDpiPreset.label} • $audioBadgeText"
+                } else {
+                    audioBadgeText
+                },
                 testTag = "settings_group_mirroring_media"
             )
         }
@@ -3525,18 +3714,6 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
             item {
                 TouchSensitivitySettingsCard()
             }
-        }
-
-        // =========================================================================
-        // 4) ЗВУК ПО USB (КАНАЛ 0x0003)
-        // =========================================================================
-        item {
-            SettingsGroupHeader(
-                title = "Звук по USB (канал 0x0003)",
-                subtitle = "Передача аудиопотока 48 кГц в динамики автомобиля и управление громкостью",
-                badge = audioBadgeText,
-                testTag = "settings_group_usb_audio"
-            )
         }
 
         item {
@@ -3599,9 +3776,12 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "INIT: ${audioStats.sentInitPackets} • PCM: ${audioStats.sentPcmPackets} пак. (${audioStats.sentPcmBytes / 1024} КБ) • Тишина пропущена: ${audioStats.skippedSilentPackets}",
-                                style = MaterialTheme.typography.labelSmall.tabular(),
-                                color = colorScheme.onSurfaceVariant
+                                text = formatNumberWithMutedZeros(
+                                    text = "INIT: ${formatThousands(audioStats.sentInitPackets)} • PCM: ${formatThousands(audioStats.sentPcmPackets)} пак. (${formatThousands(audioStats.sentPcmBytes / 1024)} КБ) • Тишина: ${formatThousands(audioStats.skippedSilentPackets)}",
+                                    normalColor = colorScheme.onSurfaceVariant,
+                                    mutedZeroColor = vw.mutedZeroColor
+                                ),
+                                style = MaterialTheme.typography.labelSmall.tabular()
                             )
                         }
                     }
@@ -3742,7 +3922,7 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
                         Text(
                             text = when {
                                 !hasRecordAudioPerm || !checklistStatus.step5MediaProjectionGranted ->
-                                    "Настроить доступ во вкладке «Подключение»"
+                                    "Настроить доступ в «Подключении»"
                                 audioStats.isCapturing -> "Остановить звук 0x0003"
                                 else -> "Запустить захват звука 0x0003"
                             },
@@ -3754,12 +3934,12 @@ private fun UnifiedSettingsAndDiagnosticsScreen(
         }
 
         // =========================================================================
-        // 5) КНОПКА «КОКПИТ», РУЛЬ И ПРИБОРКА
+        // 4) НАВИГАЦИЯ И КНОПКИ
         // =========================================================================
         item {
             SettingsGroupHeader(
-                title = "Кнопка «Кокпит», руль и приборка",
-                subtitle = "Плавающая кнопка возврата, кнопки на руле 0x00060008 и приборка",
+                title = "Навигация и кнопки",
+                subtitle = "Плавающая кнопка «Кокпит», раздельная логика Назад/Домой, руль и приборка",
                 badge = if (steeringWheelConfig.swapTrackButtons) "РУЛЬ: ИНВ." else "РУЛЬ: ОК",
                 testTag = "settings_group_navigation_buttons"
             )

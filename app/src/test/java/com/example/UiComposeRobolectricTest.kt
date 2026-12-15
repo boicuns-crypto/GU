@@ -20,6 +20,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.test.core.app.ApplicationProvider
 import com.example.core.projection.AppMode
@@ -49,7 +50,7 @@ class UiComposeRobolectricTest {
     val composeRule = createEmptyComposeRule()
 
     @Test
-    fun `cockpit left panel displays Podklyuchenie tab, scenarios menu with pinned plus button, and omits Samsung pair banner`() {
+    fun `cockpit left panel shows gear settings without Podklyuchenie, renders VW widgets, and creates split scenario`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         SplitScreenPairPreferences.clear(context)
         CarLifeUiLayoutPreferences.clear(context)
@@ -63,15 +64,18 @@ class UiComposeRobolectricTest {
             composeRule.mainClock.advanceTimeBy(250L)
 
             composeRule.onNodeWithTag("left_panel_section_tabs").assertIsDisplayed()
-            composeRule.onNodeWithText("Подключение").assertIsDisplayed()
+            composeRule.onNodeWithTag("nav_app_launcher").assertIsDisplayed()
+            composeRule.onNodeWithTag("nav_settings").assertIsDisplayed()
+            composeRule.onNodeWithContentDescription("Настройки").assertIsDisplayed()
+            composeRule.onNodeWithText("Подключение").assertDoesNotExist()
             composeRule.onNodeWithTag("cockpit_split_pairs_bar").assertDoesNotExist()
             composeRule.onNodeWithTag("cockpit_map_provider_selector").assertDoesNotExist()
             composeRule.onNodeWithTag("launch_cockpit_replacement_banner").assertDoesNotExist()
 
+            composeRule.onNodeWithTag("vw_cockpit_widgets_row").assertIsDisplayed()
             composeRule.onNodeWithTag("cockpit_scenarios_menu_row").assertIsDisplayed()
             composeRule.onNodeWithTag("cockpit_scenarios_bar").assertIsDisplayed()
-            composeRule.onNodeWithTag("scenario_chip_preset_ymaps_ymusic").assertIsDisplayed()
-            composeRule.onNodeWithTag("scenario_chip_preset_ynavi_youtube").assertIsDisplayed()
+            composeRule.onNodeWithTag("scenario_chip_preset_2gis_media").assertIsDisplayed()
             composeRule.onNodeWithTag("add_scenario_button").assertIsDisplayed().performClick()
 
             composeRule.mainClock.advanceTimeBy(150L)
@@ -90,7 +94,7 @@ class UiComposeRobolectricTest {
     }
 
     @Test
-    fun `nav_settings hides removed 2GIS and Samsung Cockpit replacement settings`() {
+    fun `nav_settings shows 4 grouped sections, VW themes, and hosts Podklyuchenie screen inside Settings`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         SplitScreenPairPreferences.clear(context)
         CarLifeUiLayoutPreferences.clear(context)
@@ -110,6 +114,30 @@ class UiComposeRobolectricTest {
             composeRule.onNodeWithTag("cockpit_replacement_settings_card").assertDoesNotExist()
             composeRule.onNodeWithTag("samsung_split_screen_switch").assertDoesNotExist()
             composeRule.onNodeWithTag("auto_launch_replacement_switch").assertDoesNotExist()
+
+            // Podklyuchenie lives inside Settings and returns cleanly back to Settings
+            composeRule.onNodeWithTag("settings_open_connection_tab_btn").performClick()
+            composeRule.mainClock.advanceTimeBy(200L)
+            composeRule.onNodeWithTag("connection_back_to_settings_btn").assertIsDisplayed().performClick()
+            composeRule.mainClock.advanceTimeBy(200L)
+            composeRule.onNodeWithTag("settings_list").assertIsDisplayed()
+
+            // Scroll through all grouped settings sections & VW theme selector
+            composeRule.onNodeWithTag("settings_list").performScrollToIndex(2)
+            composeRule.mainClock.advanceTimeBy(100L)
+            composeRule.onNodeWithTag("cockpit_theme_selector").assertExists()
+
+            composeRule.onNodeWithTag("settings_list").performScrollToIndex(3)
+            composeRule.mainClock.advanceTimeBy(100L)
+            composeRule.onNodeWithTag("settings_group_screen_geometry").assertIsDisplayed()
+
+            composeRule.onNodeWithTag("settings_list").performScrollToIndex(6)
+            composeRule.mainClock.advanceTimeBy(100L)
+            composeRule.onNodeWithTag("settings_group_mirroring_media").assertIsDisplayed()
+
+            composeRule.onNodeWithTag("settings_list").performScrollToIndex(11)
+            composeRule.mainClock.advanceTimeBy(100L)
+            composeRule.onNodeWithTag("settings_group_navigation_buttons").assertIsDisplayed()
         } finally {
             CockpitUiStateController.showGrid()
             SplitScreenPairPreferences.clear(context)

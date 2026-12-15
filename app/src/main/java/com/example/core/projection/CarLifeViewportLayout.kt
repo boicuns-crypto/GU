@@ -140,15 +140,8 @@ object CarLifeUiLayoutPreferences {
     const val DEFAULT_FLOATING_COCKPIT_POS_X_FRACTION = 0.03f
     const val DEFAULT_FLOATING_COCKPIT_POS_Y_FRACTION = 0.18f
 
-    private const val LEGACY_PKG_2GIS = "ru.dublgis.dgismobile"
-
     private val _config = MutableStateFlow(CarLifeUiLayoutConfig())
     val config: StateFlow<CarLifeUiLayoutConfig> = _config.asStateFlow()
-
-    private fun sanitizeLegacyPackage(rawPkg: String?): String {
-        val pkg = rawPkg.orEmpty().trim()
-        return if (pkg.equals(LEGACY_PKG_2GIS, ignoreCase = true)) "" else pkg
-    }
 
     fun init(context: Context): CarLifeUiLayoutConfig {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -162,13 +155,13 @@ object CarLifeUiLayoutPreferences {
             MirrorDpiPreset.AUTO
         }
         val samsungSplitEnabled = prefs.getBoolean(KEY_SAMSUNG_SPLIT_SCREEN_LAUNCH, false)
-        val samsungSplitFirstPkg = sanitizeLegacyPackage(prefs.getString(KEY_SAMSUNG_SPLIT_FIRST_PACKAGE, ""))
+        val samsungSplitFirstPkg = prefs.getString(KEY_SAMSUNG_SPLIT_FIRST_PACKAGE, "").orEmpty().trim()
         val samsungSplitFirstLabel = if (samsungSplitFirstPkg.isBlank()) {
             ""
         } else {
             prefs.getString(KEY_SAMSUNG_SPLIT_FIRST_LABEL, "").orEmpty()
         }
-        val samsungSplitSecondPkg = sanitizeLegacyPackage(prefs.getString(KEY_SAMSUNG_SPLIT_SECOND_PACKAGE, ""))
+        val samsungSplitSecondPkg = prefs.getString(KEY_SAMSUNG_SPLIT_SECOND_PACKAGE, "").orEmpty().trim()
         val samsungSplitSecondLabel = if (samsungSplitSecondPkg.isBlank()) {
             ""
         } else {
@@ -263,7 +256,7 @@ object CarLifeUiLayoutPreferences {
         packageName: String,
         label: String = ""
     ): CarLifeUiLayoutConfig {
-        val normalizedPkg = sanitizeLegacyPackage(packageName)
+        val normalizedPkg = packageName.trim()
         val normalizedLabel = if (normalizedPkg.isBlank()) "" else label.trim()
         val updated = _config.value.copy(
             samsungSplitFirstPackage = normalizedPkg,
@@ -285,7 +278,7 @@ object CarLifeUiLayoutPreferences {
         packageName: String,
         label: String = ""
     ): CarLifeUiLayoutConfig {
-        val normalizedPkg = sanitizeLegacyPackage(packageName)
+        val normalizedPkg = packageName.trim()
         val normalizedLabel = if (normalizedPkg.isBlank()) "" else label.trim()
         val updated = _config.value.copy(
             samsungSplitSecondPackage = normalizedPkg,
@@ -477,16 +470,34 @@ object SplitScreenPairPreferences {
     const val KEY_PAIRS_JSON = "pairs_json"
     const val KEY_ACTIVE_PAIR_ID = "active_pair_id"
     const val SLOT_APP_MEDIA = "__cockpit_media__"
+    const val PKG_2GIS = "ru.dublgis.dgismobile"
     const val PKG_YANDEX_MAPS = "ru.yandex.yandexmaps"
     const val PKG_YANDEX_NAVI = "ru.yandex.yandexnavi"
     const val PKG_YANDEX_MUSIC = "ru.yandex.music"
     const val PKG_SPOTIFY = "com.spotify.music"
     const val PKG_YOUTUBE = "com.google.android.youtube"
 
-    private const val LEGACY_PKG_2GIS = "ru.dublgis.dgismobile"
-    private const val LEGACY_SLOT_2GIS = "__cockpit_2gis__"
-
     private val defaultPairs = listOf(
+        SplitScreenPair(
+            id = "preset_2gis_media",
+            name = "2ГИС + Медиа",
+            primaryPackage = PKG_2GIS,
+            primaryLabel = "2ГИС",
+            secondaryPackage = SLOT_APP_MEDIA,
+            secondaryLabel = "Медиа",
+            primaryFraction = 0.55f,
+            isPreset = true
+        ),
+        SplitScreenPair(
+            id = "preset_2gis_youtube",
+            name = "2ГИС + YouTube",
+            primaryPackage = PKG_2GIS,
+            primaryLabel = "2ГИС",
+            secondaryPackage = PKG_YOUTUBE,
+            secondaryLabel = "YouTube",
+            primaryFraction = 0.55f,
+            isPreset = true
+        ),
         SplitScreenPair(
             id = "preset_ymaps_ymusic",
             name = "Карты + Музыка",
@@ -538,12 +549,6 @@ object SplitScreenPairPreferences {
             defaultPairs
         } else {
             val parsed = parsePairs(rawJson)
-                .filterNot {
-                    it.primaryPackage == LEGACY_PKG_2GIS ||
-                        it.primaryPackage == LEGACY_SLOT_2GIS ||
-                        it.secondaryPackage == LEGACY_PKG_2GIS ||
-                        it.secondaryPackage == LEGACY_SLOT_2GIS
-                }
             if (parsed.isEmpty()) {
                 persistPairs(prefs, defaultPairs)
                 defaultPairs
@@ -556,8 +561,20 @@ object SplitScreenPairPreferences {
         return loaded
     }
 
+    fun restoreDefaultPairs(context: Context?): List<SplitScreenPair> {
+        val existingIds = _pairs.value.mapTo(HashSet()) { it.id }
+        val merged = _pairs.value + defaultPairs.filterNot { it.id in existingIds }
+        val resolved = merged.ifEmpty { defaultPairs }
+        _pairs.value = resolved
+        if (context != null) {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            persistPairs(prefs, resolved)
+        }
+        return resolved
+    }
+
     fun recordRecentApp(packageName: String, label: String) {
-        if (packageName.isBlank() || packageName == LEGACY_PKG_2GIS || packageName == LEGACY_SLOT_2GIS) return
+        if (packageName.isBlank()) return
         val candidate = SplitSlotCandidate(
             packageName = packageName.trim(),
             label = label.trim().ifBlank { packageName.trim() }

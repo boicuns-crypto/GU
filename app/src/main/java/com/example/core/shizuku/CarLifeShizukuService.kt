@@ -115,6 +115,16 @@ class CarLifeShizukuService : ICarLifeShizukuService.Stub {
                     )
                     execShellCommandDetailed(genericLauncherCmd)
                 }
+                // Even when `am start --windowingMode 5` isn't accepted directly on this ROM,
+                // convert the launched task to Freeform and enforce its 1280x720 split bounds.
+                tryResizeTopTaskOnDisplay(
+                    packageName = pkg,
+                    displayId = displayId,
+                    left = safeLeft,
+                    top = safeTop,
+                    right = safeRight,
+                    bottom = safeBottom
+                )
             }.onFailure { e ->
                 Log.w(TAG, "launchAppOnDisplayWithBounds failed for $pkg on display $displayId: ${e.message}")
             }
@@ -157,7 +167,7 @@ class CarLifeShizukuService : ICarLifeShizukuService.Stub {
     ) {
         runCatching {
             var taskId: Int? = null
-            for (attempt in 0 until 5) {
+            for (attempt in 0 until 6) {
                 for (cmd in arrayOf(
                     arrayOf("am", "stack", "list"),
                     arrayOf("cmd", "activity", "stack", "list"),
@@ -168,8 +178,8 @@ class CarLifeShizukuService : ICarLifeShizukuService.Stub {
                     if (taskId != null) break
                 }
                 if (taskId != null) break
-                if (attempt < 4) {
-                    runCatching { Thread.sleep(120L) }
+                if (attempt < 5) {
+                    runCatching { Thread.sleep(100L) }
                 }
             }
             val resolvedTaskId = taskId ?: return
@@ -183,6 +193,7 @@ class CarLifeShizukuService : ICarLifeShizukuService.Stub {
                     "5"
                 )
             )
+            runCatching { Thread.sleep(70L) }
             val resizeRes = execShellCommandDetailed(
                 arrayOf(
                     "am",

@@ -1,6 +1,13 @@
 package com.example.feature.cockpit
 
 import android.view.Display
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -26,7 +33,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Card
@@ -46,7 +52,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -59,6 +67,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.theme.CockpitIcons
+import com.example.ui.theme.CockpitTheme
 import com.example.ui.theme.ThemeMode
 import com.example.ui.theme.ThemePreferences
 import com.example.ui.theme.vwColors
@@ -229,8 +238,13 @@ fun VwCockpitLeftPanel(
 
                         IconButton(
                             onClick = {
-                                val nextMode = if (vw.isDark) ThemeMode.LIGHT else ThemeMode.DARK
-                                ThemePreferences.setThemeMode(nextMode, context)
+                                if (vw.isDark) {
+                                    ThemePreferences.setCockpitTheme(CockpitTheme.VW_DAYLIGHT, context)
+                                    ThemePreferences.setThemeMode(ThemeMode.LIGHT, context)
+                                } else {
+                                    ThemePreferences.setCockpitTheme(CockpitTheme.VW_DARK_COCKPIT, context)
+                                    ThemePreferences.setThemeMode(ThemeMode.DARK, context)
+                                }
                             },
                             modifier = Modifier
                                 .size(themeBtnSize)
@@ -341,39 +355,47 @@ fun VwCockpitLeftPanel(
                         )
                     }
 
-                    // 2b. Full-word Workspace Section Switcher grouped cleanly inside Left Column
+                    // 2b. Workspace Launcher + compact Settings Gear icon («Подключение» moved inside Settings)
                     if (showSectionTabs) {
-                        Column(
+                        val tabHeight = if (isCompactHeight) 38.dp else 42.dp
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("left_panel_section_tabs"),
-                            verticalArrangement = Arrangement.spacedBy(if (isCompactHeight) 4.dp else 5.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            val tabHeight = if (isCompactHeight) 36.dp else 40.dp
                             VwLeftSectionTabRow(
                                 label = "Лаунчер",
                                 icon = CockpitIcons.AppsGrid,
                                 selected = selectedTab == 0,
                                 rowHeight = tabHeight,
                                 testTag = "nav_app_launcher",
-                                onClick = { onSelectTab(0) }
+                                onClick = { onSelectTab(0) },
+                                modifier = Modifier.weight(1f)
                             )
-                            VwLeftSectionTabRow(
-                                label = "Подключение",
-                                icon = Icons.Default.CheckCircle,
-                                selected = selectedTab == 1,
-                                rowHeight = tabHeight,
-                                testTag = "nav_setup_checklist",
-                                onClick = { onSelectTab(1) }
-                            )
-                            VwLeftSectionTabRow(
-                                label = "Настройки",
-                                icon = Icons.Default.Settings,
-                                selected = selectedTab == 2,
-                                rowHeight = tabHeight,
-                                testTag = "nav_settings",
-                                onClick = { onSelectTab(2) }
-                            )
+                            Surface(
+                                modifier = Modifier
+                                    .size(tabHeight.coerceAtLeast(42.dp))
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { onSelectTab(2) }
+                                    .testTag("nav_settings"),
+                                color = if (selectedTab == 2) colorScheme.primaryContainer else colorScheme.surfaceVariant,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (selectedTab == 2) colorScheme.primary else colorScheme.outline
+                                )
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Default.Settings,
+                                        contentDescription = "Настройки",
+                                        tint = if (selectedTab == 2) colorScheme.primary else colorScheme.onSurface,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -405,7 +427,8 @@ private fun VwLeftSectionTabRow(
     selected: Boolean,
     rowHeight: Dp,
     testTag: String,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val containerColor = if (selected) colorScheme.primaryContainer else colorScheme.surfaceVariant
@@ -413,7 +436,7 @@ private fun VwLeftSectionTabRow(
     val borderColor = if (selected) colorScheme.primary else colorScheme.outline
 
     Surface(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .heightIn(min = rowHeight)
             .clip(RoundedCornerShape(10.dp))
@@ -573,6 +596,17 @@ fun VwCompactMediaPlayerWidget(
     val visualSideBtnSize = if (compact || extraNarrow) 38.dp else 44.dp
     val visualPlayBtnSize = if (compact || extraNarrow) 42.dp else 48.dp
 
+    val ambientStrength by animateFloatAsState(
+        targetValue = if (mediaState.isPlaying) 1f else 0f,
+        animationSpec = tween(durationMillis = 800, easing = FastOutSlowInEasing),
+        label = "vw_media_card_ambient_strength"
+    )
+    val cardBorderColor = lerp(
+        colorScheme.outline,
+        vw.ambientLightPrimary.copy(alpha = 0.58f),
+        ambientStrength
+    )
+
     Surface(
         modifier = modifier
             .fillMaxWidth()
@@ -580,17 +614,15 @@ fun VwCompactMediaPlayerWidget(
             .testTag("vw_media_player_widget"),
         color = colorScheme.surfaceVariant,
         shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, colorScheme.outline)
+        border = BorderStroke(1.dp, cardBorderColor)
     ) {
         Column(
             modifier = if (stretchToFillHeight) Modifier.fillMaxSize() else Modifier.fillMaxWidth()
         ) {
-            // Signature VW MIB3 top accent stripe
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(3.dp)
-                    .background(if (mediaState.isPlaying) colorScheme.primary else colorScheme.outline)
+            // Subtle calm VW ambient music light bar with smooth fade-out when paused
+            VwAmbientMusicBar(
+                isPlaying = mediaState.isPlaying,
+                modifier = Modifier.fillMaxWidth()
             )
 
             Column(
@@ -791,4 +823,49 @@ fun VwCompactMediaPlayerWidget(
             }
         }
     }
+}
+
+/**
+ * Calm, non-flashing VW ambient music strip («ненавязчивая светомузыка») that smoothly pulses
+ * softly between steel/cool accents during playback and fades cleanly out on pause.
+ */
+@Composable
+internal fun VwAmbientMusicBar(
+    isPlaying: Boolean,
+    modifier: Modifier = Modifier,
+    height: Dp = 3.dp
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val vw = MaterialTheme.vwColors
+    val activeAlpha by animateFloatAsState(
+        targetValue = if (isPlaying) 1f else 0f,
+        animationSpec = tween(durationMillis = 850, easing = FastOutSlowInEasing),
+        label = "vw_ambient_fade"
+    )
+    val infiniteTransition = rememberInfiniteTransition(label = "vw_ambient_sweep")
+    val wave by infiniteTransition.animateFloat(
+        initialValue = 0.15f,
+        targetValue = 0.85f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2800, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "vw_ambient_wave"
+    )
+
+    val restColor = colorScheme.outline.copy(alpha = 0.35f)
+    val softGlowA = lerp(restColor, vw.ambientLightPrimary.copy(alpha = 0.42f + 0.25f * wave), activeAlpha)
+    val softGlowB = lerp(restColor, vw.ambientLightSecondary.copy(alpha = 0.55f + 0.25f * (1f - wave)), activeAlpha)
+    val softGlowC = lerp(restColor, vw.ambientLightPrimary.copy(alpha = 0.35f + 0.20f * wave), activeAlpha)
+
+    Box(
+        modifier = modifier
+            .height(height)
+            .background(
+                Brush.horizontalGradient(
+                    colors = listOf(softGlowA, softGlowB, softGlowC)
+                )
+            )
+            .testTag("vw_ambient_music_bar")
+    )
 }

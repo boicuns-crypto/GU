@@ -1250,13 +1250,13 @@ fun MirroringQuickTuningCard(
                 )
             }
 
-            // 3. YouTube screen rotation setting (single unified toggle across modes, default ON)
+            // 3. YouTube screen rotation setting (single unified toggle across modes, default OFF)
             SettingsSwitchRow(
                 title = "Разрешать поворот экрана для YouTube",
                 subtitle = if (keepAliveConfig.allowYouTubeRotation) {
-                    "Вкл (по умолчанию) — при открытии YouTube разрешает альбомную ориентацию (sensorLandscape) и восстанавливает её при выходе"
+                    "Вкл — при открытии YouTube разрешает альбомную ориентацию (sensorLandscape) и восстанавливает исходную при выходе"
                 } else {
-                    "Выкл — не меняет политику ориентации при переключении на YouTube"
+                    "Выкл (по умолчанию) — сохраняет исходную ориентацию и возвращает её при выходе из YouTube"
                 },
                 checked = keepAliveConfig.allowYouTubeRotation,
                 testTag = "allow_youtube_rotation_switch",

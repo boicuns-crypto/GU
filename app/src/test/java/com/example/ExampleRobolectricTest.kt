@@ -2661,13 +2661,13 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun `allowYouTubeRotation persists and applies SENSOR_LANDSCAPE strictly when YouTube is active`() {
+  fun `allowYouTubeRotation defaults OFF and applies SENSOR_LANDSCAPE only when enabled and YouTube active`() {
     val context = ApplicationProvider.getApplicationContext<Context>()
     com.example.core.projection.ScreenKeepAlivePreferences.clear(context)
     com.example.feature.cockpit.MediaPlayerController.resetForTesting()
     try {
       val defaults = com.example.core.projection.ScreenKeepAlivePreferences.init(context)
-      assertTrue(defaults.allowYouTubeRotation)
+      assertFalse(defaults.allowYouTubeRotation)
 
       // YouTube package filter includes YouTube & YouTube Kids, excludes YouTube Music & unrelated apps
       assertTrue(CarLifeAccessibilityService.isYouTubePackage("com.google.android.youtube"))
@@ -2675,38 +2675,9 @@ class ExampleRobolectricTest {
       assertFalse(CarLifeAccessibilityService.isYouTubePackage("com.google.android.apps.youtube.music"))
       assertFalse(CarLifeAccessibilityService.isYouTubePackage("ru.dublgis.dgismobile"))
 
-      // Overlay policy switches to SENSOR_LANDSCAPE when YouTube is active & toggle ON
-      val ytOnPolicy = com.example.core.projection.ScreenKeepAliveManager.computeOverlayPolicy(
-        config = defaults,
-        isSessionActive = true,
-        isUsbConnected = false,
-        isMirroringMode = false,
-        hasOverlayPermission = true,
-        isYouTubeActive = true
-      )
-      assertTrue(ytOnPolicy.rotateYouTube)
-      assertTrue(ytOnPolicy.shouldAttachOverlay)
-      assertEquals(
-        android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE,
-        ytOnPolicy.targetOrientation
-      )
-
-      // Activity orientation helper matches toggle and restores UNSPECIFIED when disabled or inactive
-      assertEquals(
-        android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE,
-        com.example.core.projection.ScreenKeepAliveManager.resolveActivityScreenOrientation(defaults, true)
-      )
-      assertEquals(
-        android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED,
-        com.example.core.projection.ScreenKeepAliveManager.resolveActivityScreenOrientation(defaults, false)
-      )
-
-      val disabledCfg = com.example.core.projection.ScreenKeepAlivePreferences.updateConfig(context) {
-        it.copy(allowYouTubeRotation = false)
-      }
-      assertFalse(com.example.core.projection.ScreenKeepAlivePreferences.init(context).allowYouTubeRotation)
+      // Default OFF keeps LANDSCAPE overlay policy and UNSPECIFIED activity orientation even when YouTube is active
       val ytOffPolicy = com.example.core.projection.ScreenKeepAliveManager.computeOverlayPolicy(
-        config = disabledCfg,
+        config = defaults,
         isSessionActive = true,
         isUsbConnected = true,
         isMirroringMode = true,
@@ -2720,7 +2691,37 @@ class ExampleRobolectricTest {
       )
       assertEquals(
         android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED,
-        com.example.core.projection.ScreenKeepAliveManager.resolveActivityScreenOrientation(disabledCfg, true)
+        com.example.core.projection.ScreenKeepAliveManager.resolveActivityScreenOrientation(defaults, true)
+      )
+
+      // Enabling allowYouTubeRotation rotates ONLY while YouTube is active and restores UNSPECIFIED when leaving YouTube
+      val enabledCfg = com.example.core.projection.ScreenKeepAlivePreferences.updateConfig(context) {
+        it.copy(allowYouTubeRotation = true)
+      }
+      assertTrue(com.example.core.projection.ScreenKeepAlivePreferences.init(context).allowYouTubeRotation)
+
+      val ytOnPolicy = com.example.core.projection.ScreenKeepAliveManager.computeOverlayPolicy(
+        config = enabledCfg,
+        isSessionActive = true,
+        isUsbConnected = false,
+        isMirroringMode = false,
+        hasOverlayPermission = true,
+        isYouTubeActive = true
+      )
+      assertTrue(ytOnPolicy.rotateYouTube)
+      assertTrue(ytOnPolicy.shouldAttachOverlay)
+      assertEquals(
+        android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE,
+        ytOnPolicy.targetOrientation
+      )
+
+      assertEquals(
+        android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE,
+        com.example.core.projection.ScreenKeepAliveManager.resolveActivityScreenOrientation(enabledCfg, true)
+      )
+      assertEquals(
+        android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED,
+        com.example.core.projection.ScreenKeepAliveManager.resolveActivityScreenOrientation(enabledCfg, false)
       )
 
       // MediaSession fallback works only when Accessibility is inactive and YouTube video is playing
@@ -2748,17 +2749,19 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun `SplitScreenPairPreferences persists 1-window and 2-window presets without 2GIS, saves, renames, and deletes`() {
+  fun `SplitScreenPairPreferences persists 2GIS and custom pairs with rename, delete, and restore`() {
     val context = ApplicationProvider.getApplicationContext<Context>()
     com.example.core.projection.SplitScreenPairPreferences.clear(context)
     try {
       val initial = com.example.core.projection.SplitScreenPairPreferences.init(context)
-      assertEquals(3, initial.size)
-      assertEquals("Карты + Музыка", initial[0].name)
-      assertEquals("Навигатор + YouTube", initial[1].name)
-      assertEquals("Яндекс Карты", initial[2].name)
-      assertEquals("", initial[2].secondaryPackage)
-      assertFalse(initial.any { it.primaryPackage.contains("dublgis") || it.secondaryPackage.contains("dublgis") })
+      assertEquals(5, initial.size)
+      assertEquals("2ГИС + Медиа", initial[0].name)
+      assertEquals("2ГИС + YouTube", initial[1].name)
+      assertEquals("Карты + Музыка", initial[2].name)
+      assertEquals("Навигатор + YouTube", initial[3].name)
+      assertEquals("Яндекс Карты", initial[4].name)
+      assertEquals("", initial[4].secondaryPackage)
+      assertEquals(com.example.core.projection.SplitScreenPairPreferences.PKG_2GIS, initial[0].primaryPackage)
 
       val created = com.example.core.projection.SplitScreenPairPreferences.saveNewPair(
         context = context,
@@ -2794,6 +2797,17 @@ class ExampleRobolectricTest {
 
       val afterDelete = com.example.core.projection.SplitScreenPairPreferences.deletePair(context, created.id)
       assertFalse(afterDelete.any { it.id == created.id })
+
+      // Presets can also be renamed and deleted individually, and restored back
+      val presetId = initial[0].id
+      val presetRenamed = com.example.core.projection.SplitScreenPairPreferences.renamePair(context, presetId, "2ГИС + Аудио")
+      assertEquals("2ГИС + Аудио", presetRenamed.first { it.id == presetId }.name)
+      val presetDeleted = com.example.core.projection.SplitScreenPairPreferences.deletePair(context, presetId)
+      assertFalse(presetDeleted.any { it.id == presetId })
+
+      val restored = com.example.core.projection.SplitScreenPairPreferences.restoreDefaultPairs(context)
+      assertEquals(5, restored.size)
+      assertEquals("2ГИС + Медиа", restored[0].name)
     } finally {
       com.example.core.projection.SplitScreenPairPreferences.clear(context)
     }
@@ -2997,7 +3011,7 @@ class ExampleRobolectricTest {
       assertEquals("ru.yandex.music", reloaded.samsungSplitSecondPackage)
       assertEquals("Яндекс Музыка", reloaded.samsungSplitSecondLabel)
 
-      // Legacy 2GIS preference is automatically sanitized
+      // 2GIS package is preserved in CarLifeUiLayoutPreferences
       com.example.core.projection.CarLifeUiLayoutPreferences.setSamsungSplitFirstApp(
         context,
         "ru.dublgis.dgismobile",
@@ -3007,11 +3021,70 @@ class ExampleRobolectricTest {
         context,
         "ru.dublgis.dgismobile"
       )
-      val sanitized = com.example.core.projection.CarLifeUiLayoutPreferences.init(context)
-      assertEquals("", sanitized.samsungSplitFirstPackage)
-      assertEquals("", sanitized.samsungSplitSecondPackage)
+      val preserved = com.example.core.projection.CarLifeUiLayoutPreferences.init(context)
+      assertEquals("ru.dublgis.dgismobile", preserved.samsungSplitFirstPackage)
+      assertEquals("ru.dublgis.dgismobile", preserved.samsungSplitSecondPackage)
     } finally {
       com.example.core.projection.CarLifeUiLayoutPreferences.clear(context)
+    }
+  }
+
+  @Test
+  fun `CockpitTheme preferences resolve Auto Day-Night and VW themes and NumberFormatting adds thousand separators`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    try {
+      com.example.ui.theme.ThemePreferences.setCockpitTheme(
+        theme = com.example.ui.theme.CockpitTheme.AUTO_DAY_NIGHT,
+        context = context
+      )
+      assertEquals(
+        com.example.ui.theme.CockpitTheme.AUTO_DAY_NIGHT,
+        com.example.ui.theme.ThemePreferences.cockpitTheme.value
+      )
+      assertEquals(
+        com.example.ui.theme.CockpitTheme.VW_DARK_COCKPIT,
+        com.example.ui.theme.resolveEffectiveCockpitTheme(
+          cockpitTheme = com.example.ui.theme.CockpitTheme.AUTO_DAY_NIGHT,
+          themeMode = com.example.ui.theme.ThemeMode.SYSTEM,
+          isSystemDark = true
+        )
+      )
+      assertEquals(
+        com.example.ui.theme.CockpitTheme.VW_DAYLIGHT,
+        com.example.ui.theme.resolveEffectiveCockpitTheme(
+          cockpitTheme = com.example.ui.theme.CockpitTheme.AUTO_DAY_NIGHT,
+          themeMode = com.example.ui.theme.ThemeMode.SYSTEM,
+          isSystemDark = false
+        )
+      )
+      assertEquals(
+        com.example.ui.theme.CockpitTheme.VW_R_LINE,
+        com.example.ui.theme.resolveEffectiveCockpitTheme(
+          cockpitTheme = com.example.ui.theme.CockpitTheme.VW_R_LINE,
+          themeMode = com.example.ui.theme.ThemeMode.SYSTEM,
+          isSystemDark = false
+        )
+      )
+      assertEquals(
+        com.example.ui.theme.CockpitTheme.VW_CLASSIC_MFA,
+        com.example.ui.theme.resolveEffectiveCockpitTheme(
+          cockpitTheme = com.example.ui.theme.CockpitTheme.VW_CLASSIC_MFA,
+          themeMode = com.example.ui.theme.ThemeMode.LIGHT,
+          isSystemDark = false
+        )
+      )
+
+      assertEquals("1 280", com.example.ui.theme.formatThousands(1280))
+      assertEquals("48 000", com.example.ui.theme.formatThousands(48000L))
+      val muted = com.example.ui.theme.formatNumberWithMutedZeros(
+        text = "00 420",
+        normalColor = androidx.compose.ui.graphics.Color.White,
+        mutedZeroColor = androidx.compose.ui.graphics.Color.Gray
+      )
+      assertTrue(muted.text.contains("00"))
+      assertTrue(muted.spanStyles.isNotEmpty())
+    } finally {
+      com.example.ui.theme.ThemePreferences.clear(context)
     }
   }
 

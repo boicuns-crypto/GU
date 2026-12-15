@@ -126,7 +126,7 @@ data class ScreenKeepAliveConfig(
      * Allows automatic horizontal (`SENSOR_LANDSCAPE`) screen rotation specifically when YouTube
      * playback/window is active, restoring previous orientation as soon as YouTube exits.
      */
-    val allowYouTubeRotation: Boolean = true
+    val allowYouTubeRotation: Boolean = false
 )
 
 /**
@@ -217,7 +217,7 @@ object ScreenKeepAlivePreferences {
             videoScaleMode = MirrorVideoScaleMode.fromId(
                 prefs.getString(KEY_VIDEO_SCALE_MODE, MirrorVideoScaleMode.FIT_NATIVE.id)
             ),
-            allowYouTubeRotation = prefs.getBoolean(KEY_ALLOW_YOUTUBE_ROTATION, true)
+            allowYouTubeRotation = prefs.getBoolean(KEY_ALLOW_YOUTUBE_ROTATION, false)
         )
     }
 
